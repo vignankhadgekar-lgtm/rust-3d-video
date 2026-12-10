@@ -1,22 +1,23 @@
 ---
 name: rust-3d-video
-description: Render headless 3D MP4 videos and preview PNG frames from declarative scene.json timelines, .glb models, and .forma scripts using the rust-3d-video wgpu engine.
+description: Render headless 3D MP4 videos and preview PNG frames from declarative scene.json timelines, .glb models, and .sculta / .forma scripts using the rust-3d-video wgpu engine or its stdio MCP server.
 ---
 
 # rust-3d-video Skill
 
-Use this skill when creating, modifying, or rendering 3D scenes and MP4 videos with `rust-3d-video`.
+Use this skill when creating, modifying, validating, or rendering 3D scenes and MP4 videos with `rust-3d-video`.
 
 ## Workflow
 
 1. **Verify Environment**:
    - Ensure `cargo` is on `PATH` (run `source "$HOME/.cargo/env"` if needed).
    - Ensure `ffmpeg` is installed and on `PATH` before rendering MP4s.
+   - For `.sculta` / `.forma` models, `rust-3d-video` auto-detects the CLI in order: `SCULTA_BIN`, `FORMA_BIN`, `sculta` on `PATH`, `forma` on `PATH`, `~/.cargo/bin/sculta`, `~/.cargo/bin/forma`.
    - Run `cargo check` before full builds after code changes.
 
 2. **Author or Edit a Scene (`scenes/<name>.json`)**:
    - Top-level fields: `preset` (`"16:9"` or `"9:16"`), `width`, `height`, `fps`, `duration`, `audio`, `bloom_threshold`, `bloom_intensity`, `vignette`, `fog_density`, `background_color`, `objects`, `camera_keyframes`.
-   - Supported `objects[].kind`: `"cube"`, `"plane"`, `"sphere"`, `"cylinder"`, `"glb"`, `"forma"`.
+   - Supported `objects[].kind`: `"cube"`, `"plane"`, `"sphere"`, `"cylinder"`, `"glb"`, `"sculta"`, `"forma"`.
    - Object animation supports `keyframes` (`time`, `position`, `rotation_deg`, `scale`), `spin_deg_per_sec`, and `orbit` (`radius`, `speed_deg_per_sec`, `phase_deg`, `inclination_deg`, `center`).
 
 3. **Preview Before Full Render**:
@@ -30,8 +31,34 @@ Use this skill when creating, modifying, or rendering 3D scenes and MP4 videos w
    cargo run --release -- --scene scenes/my_scene.json --out out.mp4
    ```
 
+## MCP Server Mode (`--mcp`)
+
+`rust-3d-video --mcp` exposes a newline-delimited JSON-RPC 2.0 MCP server over stdin/stdout (all diagnostics go to stderr).
+
+### MCP Client Config Example
+
+```json
+{
+  "mcpServers": {
+    "rust-3d-video": {
+      "command": "/path/to/rust-3d-video",
+      "args": ["--mcp"],
+      "env": {
+        "SCULTA_BIN": "/path/to/sculta"
+      }
+    }
+  }
+}
+```
+
+### Exposed MCP Tools
+
+- `validate_scene(scene_path)` — Parses `scene.json` and checks that all referenced model/audio paths exist.
+- `render_preview(scene_path, out_path, frame?)` — Renders a single PNG preview frame (defaults to `0`).
+- `render_video(scene_path, out_path)` — Renders the full MP4 video.
+
 ## Conventions
 
 - Right-handed, Y-up, -Z forward coordinate system.
-- `.forma` assets are compiled and cached automatically under `target/forma_cache/`.
+- `.sculta` / `.forma` assets are compiled externally via `eval --strict --scene --out <cache>.glb` and cached under `target/forma_cache/`.
 - Never commit `/target/`, `*.mp4`, `*.wav`, or `*.png` (except `docs/preview_final.png`).

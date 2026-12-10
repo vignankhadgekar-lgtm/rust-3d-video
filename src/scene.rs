@@ -1,9 +1,9 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use glam::{EulerRot, Mat4, Vec3};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SceneConfig {
@@ -34,6 +34,46 @@ pub enum ObjectKind {
     Cylinder,
     Glb,
     Forma,
+    Sculta,
+}
+
+impl ObjectKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cube => "cube",
+            Self::Plane => "plane",
+            Self::Sphere => "sphere",
+            Self::Cylinder => "cylinder",
+            Self::Glb => "glb",
+            Self::Forma => "forma",
+            Self::Sculta => "sculta",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderSettings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration: f32,
+    pub total_frames: u32,
+    pub audio_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SceneValidationSummary {
+    pub valid: bool,
+    pub scene_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration: f32,
+    pub total_frames: u32,
+    pub object_count: usize,
+    pub camera_keyframe_count: usize,
+    pub model_paths: Vec<String>,
+    pub audio_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -279,5 +319,97 @@ impl SceneConfig {
         }
 
         (Vec3::from(last.position), Vec3::from(last.target), last.fov_deg)
+    }
+
+    pub fn resolve_settings(
+        &self,
+        width_override: Option<u32>,
+        height_override: Option<u32>,
+        fps_override: Option<u32>,
+        duration_override: Option<f32>,
+    ) -> Result<RenderSettings> {
+        let (preset_w, preset_h) = match self.preset.as_deref() {
+            Some("16:9") => (Some(1920), Some(1080)),
+            Some("9:16") => (Some(1080), Some(1920)),
+            Some(other) => {
+                return Err(anyhow!(
+                    "Unknown scene preset '{}'; expected '16:9' or '9:16'",
+                    other
+                ));
+            }
+            None => (None, None),
+        };
+
+        let width = width_override.or(self.width).or(preset_w).unwrap_or(1280);
+        let height = height_override.or(self.height).or(preset_h).unwrap_or(720);
+        let fps = fps_override.or(self.fps).unwrap_or(30);
+        let duration = duration_override.or(self.duration).unwrap_or(3.0);
+
+        if width == 0 || height == 0 {
+            return Err(anyhow!("width and height must be greater than 0"));
+        }
+        if fps == 0 {
+            return Err(anyhow!("fps must be greater than 0"));
+        }
+        if !duration.is_finite() || duration <= 0.0 {
+            return Err(anyhow!("duration must be a positive finite number"));
+        }
+
+        let total_frames = (duration * fps as f32).round().max(1.0) as u32;
+        let audio_path = self.audio.clone().map(PathBuf::from);
+
+        Ok(RenderSettings {
+            width,
+            height,
+            fps,
+            duration,
+            total_frames,
+            audio_path,
+        })
+    }
+
+    pub fn validate(&self, scene_path: &Path) -> Result<SceneValidationSummary> {
+        let settings = self.resolve_settings(None, None, None, None)?;
+        let mut model_paths = Vec::new();
+
+        for (obj_idx, obj) in self.objects.iter().enumerate() {
+            if matches!(obj.kind, ObjectKind::Glb | ObjectKind::Forma | ObjectKind::Sculta) {
+                let path_str = obj.path.as_deref().ok_or_else(|| {
+                    anyhow!(
+                        "Object {obj_idx} has kind '{}' but no 'path'",
+                        obj.kind.as_str()
+                    )
+                })?;
+                let model_path = Path::new(path_str);
+                if !model_path.exists() {
+                    return Err(anyhow!(
+                        "Object {obj_idx} ('{}') references missing model file: {}",
+                        obj.kind.as_str(),
+                        model_path.display()
+                    ));
+                }
+                model_paths.push(path_str.to_string());
+            }
+        }
+
+        if let Some(audio) = &settings.audio_path {
+            if !audio.exists() {
+                return Err(anyhow!("Audio file not found: {}", audio.display()));
+            }
+        }
+
+        Ok(SceneValidationSummary {
+            valid: true,
+            scene_path: scene_path.display().to_string(),
+            width: settings.width,
+            height: settings.height,
+            fps: settings.fps,
+            duration: settings.duration,
+            total_frames: settings.total_frames,
+            object_count: self.objects.len(),
+            camera_keyframe_count: self.camera_keyframes.len(),
+            model_paths,
+            audio_path: self.audio.clone(),
+        })
     }
 }

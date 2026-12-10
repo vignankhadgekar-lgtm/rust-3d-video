@@ -1,15 +1,18 @@
+use std::fs;
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
+use image::RgbaImage;
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
+use crate::encoder::VideoEncoder;
 use crate::forma::compile_forma_to_glb;
 use crate::gltf_loader::load_gltf;
 use crate::mesh::{unit_cube, unit_cylinder, unit_plane, unit_sphere, MeshData, Vertex};
-use crate::scene::{srgb_to_linear, ObjectKind, SceneConfig};
+use crate::scene::{srgb_to_linear, ObjectKind, RenderSettings, SceneConfig};
 
 const SHADOW_MAP_SIZE: u32 = 2048;
 
@@ -416,11 +419,13 @@ impl Renderer {
                         .ok_or_else(|| anyhow!("Object {obj_idx} has kind 'glb' but no 'path'"))?;
                     load_gltf(Path::new(path_str), obj.auto_center)?
                 }
-                ObjectKind::Forma => {
-                    let path_str = obj
-                        .path
-                        .as_deref()
-                        .ok_or_else(|| anyhow!("Object {obj_idx} has kind 'forma' but no 'path'"))?;
+                ObjectKind::Forma | ObjectKind::Sculta => {
+                    let path_str = obj.path.as_deref().ok_or_else(|| {
+                        anyhow!(
+                            "Object {obj_idx} has kind '{}' but no 'path'",
+                            obj.kind.as_str()
+                        )
+                    })?;
                     let glb_path = compile_forma_to_glb(Path::new(path_str))?;
                     load_gltf(&glb_path, obj.auto_center)?
                 }
@@ -431,7 +436,10 @@ impl Renderer {
                     continue;
                 }
 
-                let is_gltf = matches!(obj.kind, ObjectKind::Glb | ObjectKind::Forma);
+                let is_gltf = matches!(
+                    obj.kind,
+                    ObjectKind::Glb | ObjectKind::Forma | ObjectKind::Sculta
+                );
                 let gltf_has_defaults = (mesh.default_base_color[0] - 1.0).abs() < 1e-4
                     && (mesh.default_base_color[1] - 1.0).abs() < 1e-4
                     && (mesh.default_base_color[2] - 1.0).abs() < 1e-4
@@ -1012,4 +1020,59 @@ impl Renderer {
 
         Ok(pixels)
     }
+}
+
+fn ensure_parent_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("Failed to create output directory {}", parent.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Renders a single frame from `scene` to a PNG image at `out_path`.
+pub fn render_preview_file(
+    scene: SceneConfig,
+    settings: &RenderSettings,
+    frame_idx: u32,
+    out_path: &Path,
+) -> Result<()> {
+    ensure_parent_dir(out_path)?;
+    let mut renderer = Renderer::new(settings.width, settings.height, scene)?;
+    let time_sec = frame_idx as f32 / settings.fps as f32;
+    let rgba = renderer.render_frame(time_sec)?;
+    let img = RgbaImage::from_raw(settings.width, settings.height, rgba)
+        .context("Failed to construct RGBA image from rendered buffer")?;
+    img.save(out_path)
+        .with_context(|| format!("Failed to save {}", out_path.display()))?;
+    Ok(())
+}
+
+/// Renders all frames of `scene` to an MP4 video at `out_path` via `ffmpeg`.
+pub fn render_video_file(
+    scene: SceneConfig,
+    settings: &RenderSettings,
+    out_path: &Path,
+) -> Result<()> {
+    ensure_parent_dir(out_path)?;
+    let mut renderer = Renderer::new(settings.width, settings.height, scene)?;
+    let mut encoder = VideoEncoder::new(
+        settings.width,
+        settings.height,
+        settings.fps,
+        out_path,
+        settings.audio_path.as_deref(),
+    )?;
+
+    for frame_idx in 0..settings.total_frames {
+        let time_sec = frame_idx as f32 / settings.fps as f32;
+        let rgba = renderer.render_frame(time_sec)?;
+        encoder.write_frame(&rgba)?;
+    }
+
+    encoder.finish()?;
+    Ok(())
 }

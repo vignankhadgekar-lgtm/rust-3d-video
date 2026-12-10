@@ -1,6 +1,6 @@
 # rust-3d-video
 
-A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos.
+A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos. Includes a zero-dependency stdio MCP server (`--mcp`) for AI agent integration.
 
 ![Render Preview](docs/preview_final.png)
 
@@ -9,17 +9,19 @@ A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and 
 - **Headless `wgpu` Rendering**: Offscreen `Rgba8UnormSrgb` color + `Depth32Float` depth targets with automatic software adapter fallback when no hardware GPU is available.
 - **PBR & Post-Processing**: WGSL physically based shading (`shaders/pbr.wgsl`) and post-processing (`shaders/post.wgsl`) with configurable bloom, vignette, and fog.
 - **Declarative `scene.json` Timelines**:
-  - Built-in primitives (`cube`, `plane`, `sphere`, `cylinder`), `.glb` models, and `.forma` procedural models.
+  - Built-in primitives (`cube`, `plane`, `sphere`, `cylinder`), `.glb` models, and `.sculta` / `.forma` procedural models (`"kind": "sculta"` or `"kind": "forma"`).
   - Camera and object keyframes with cubic ease-in-out interpolation, continuous spin, and orbital motion.
   - Aspect presets (`"16:9"` for 1920x1080, `"9:16"` for 1080x1920) and optional audio track muxing.
+- **Sculta & Forma CLI Integration**: External CLI invocation (`eval --strict --scene --out <cache>.glb`) cached under `target/forma_cache/`. Auto-detects the binary in order: `SCULTA_BIN`, `FORMA_BIN`, `sculta` on `PATH`, `forma` on `PATH`, `~/.cargo/bin/sculta`, `~/.cargo/bin/forma`.
 - **Direct `ffmpeg` Streaming**: Pipes raw RGBA frames to `ffmpeg` (`libx264`, `yuv420p`, `+faststart`, optional AAC audio) with no intermediate image sequences on disk.
+- **Zero-Dependency Stdio MCP Server (`--mcp`)**: Exposes `validate_scene`, `render_preview`, and `render_video` over newline-delimited JSON-RPC 2.0.
 - **Fast Frame Previews**: `--preview-frame <N>` renders a single frame to PNG for rapid iteration.
 
 ## Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install) (2021 edition)
 - `ffmpeg` on `PATH` (for MP4 encoding)
-- Optional: `forma` CLI on `PATH` (for compiling `.forma` models into cached `.glb` files under `target/forma_cache/`)
+- Optional: `sculta` or `forma` CLI (for compiling `.sculta` / `.forma` models into cached `.glb` files under `target/forma_cache/`)
 
 ## Quick Start
 
@@ -45,6 +47,7 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 
 | Flag | Description |
 | --- | --- |
+| `--mcp` | Run as a newline-delimited JSON-RPC 2.0 MCP server over stdin/stdout |
 | `--scene <PATH>` | Path to a JSON scene file |
 | `--width <N>` | Output width in pixels (overrides scene config) |
 | `--height <N>` | Output height in pixels (overrides scene config) |
@@ -53,17 +56,42 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 | `--out <PATH>` | Output path (`out.mp4` for video, `preview.png` with `--preview-frame`) |
 | `--preview-frame <N>` | Render only frame `N` to PNG and exit |
 
+## MCP Server Configuration
+
+Run `rust-3d-video --mcp` to start the stdio MCP server (protocol version `2024-11-05`). Example MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "rust-3d-video": {
+      "command": "/path/to/rust-3d-video",
+      "args": ["--mcp"],
+      "env": {
+        "SCULTA_BIN": "/path/to/sculta"
+      }
+    }
+  }
+}
+```
+
+### Available MCP Tools
+
+- `validate_scene(scene_path)` — Parses `scene.json`, verifies referenced model and audio files exist, and returns a JSON summary.
+- `render_preview(scene_path, out_path, frame?)` — Renders a single PNG preview frame (defaults to frame `0`).
+- `render_video(scene_path, out_path)` — Renders the full MP4 video.
+
 ## Project Structure
 
 ```text
 ├── src/
 │   ├── main.rs         # CLI entry point & render loop
+│   ├── mcp.rs          # Zero-dependency stdio JSON-RPC 2.0 MCP server
 │   ├── renderer.rs     # Headless wgpu pipeline & post-processing
-│   ├── scene.rs        # scene.json schema & keyframe/orbit evaluation
+│   ├── scene.rs        # scene.json schema, validation & keyframe/orbit evaluation
 │   ├── camera.rs       # Right-handed Y-up perspective camera
 │   ├── mesh.rs         # Procedural primitives & GPU vertex/index buffers
 │   ├── gltf_loader.rs  # .glb model loading
-│   ├── forma.rs        # .forma compilation & target/forma_cache/
+│   ├── forma.rs        # Sculta/Forma CLI auto-detection & target/forma_cache/
 │   └── encoder.rs      # Raw RGBA pipe to ffmpeg
 ├── shaders/
 │   ├── basic.wgsl

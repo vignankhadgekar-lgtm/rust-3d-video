@@ -49,7 +49,7 @@ impl VideoEncoder {
             .args(["-movflags", "+faststart"])
             .arg(output_path.as_os_str())
             .stdin(Stdio::piped())
-            .stdout(Stdio::inherit())
+            .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
             .context("Failed to spawn ffmpeg process")?;

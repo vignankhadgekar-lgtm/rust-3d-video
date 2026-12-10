@@ -2,23 +2,30 @@ mod camera;
 mod encoder;
 mod forma;
 mod gltf_loader;
+mod mcp;
 mod mesh;
 mod renderer;
 mod scene;
 
 use std::path::PathBuf;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::Result;
 use clap::Parser;
-use image::RgbaImage;
 
-use crate::encoder::VideoEncoder;
-use crate::renderer::Renderer;
+use crate::renderer::{render_preview_file, render_video_file};
 use crate::scene::SceneConfig;
 
 #[derive(Parser, Debug)]
-#[command(name = "rust-3d-video", about = "Headless wgpu 3D video renderer")]
+#[command(
+    name = "rust-3d-video",
+    version,
+    about = "Headless wgpu 3D video renderer"
+)]
 struct Args {
+    /// Run as a newline-delimited JSON-RPC 2.0 MCP server over stdin/stdout
+    #[arg(long)]
+    mcp: bool,
+
     /// Path to a JSON scene file
     #[arg(long)]
     scene: Option<PathBuf>,
@@ -51,63 +58,37 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
 
+    if args.mcp {
+        return mcp::run_stdio_server();
+    }
+
     let scene = match &args.scene {
         Some(path) => SceneConfig::load(path)?,
         None => SceneConfig::default_fallback(),
     };
 
-    let (preset_w, preset_h) = match scene.preset.as_deref() {
-        Some("16:9") => (Some(1920), Some(1080)),
-        Some("9:16") => (Some(1080), Some(1920)),
-        Some(other) => {
-            return Err(anyhow!(
-                "Unknown scene preset '{}'; expected '16:9' or '9:16'",
-                other
-            ));
-        }
-        None => (None, None),
-    };
-
-    let width = args.width.or(scene.width).or(preset_w).unwrap_or(1280);
-    let height = args.height.or(scene.height).or(preset_h).unwrap_or(720);
-    let fps = args.fps.or(scene.fps).unwrap_or(30);
-    let duration = args.duration.or(scene.duration).unwrap_or(3.0);
-    let audio_path = scene.audio.clone().map(PathBuf::from);
-
-    if fps == 0 {
-        return Err(anyhow!("--fps must be greater than 0"));
-    }
-
-    let mut renderer = Renderer::new(width, height, scene)?;
+    let settings = scene.resolve_settings(args.width, args.height, args.fps, args.duration)?;
 
     if let Some(frame_idx) = args.preview_frame {
         let preview_path = args.out.unwrap_or_else(|| PathBuf::from("preview.png"));
-        let time_sec = frame_idx as f32 / fps as f32;
-        let rgba = renderer.render_frame(time_sec)?;
-        let img = RgbaImage::from_raw(width, height, rgba)
-            .context("Failed to construct RGBA image from rendered buffer")?;
-        img.save(&preview_path)
-            .with_context(|| format!("Failed to save {}", preview_path.display()))?;
+        render_preview_file(scene, &settings, frame_idx, &preview_path)?;
         println!(
-            "Saved frame {frame_idx} ({width}x{height}) to {}",
+            "Saved frame {frame_idx} ({}x{}) to {}",
+            settings.width,
+            settings.height,
             preview_path.display()
         );
         return Ok(());
     }
 
     let out_path = args.out.unwrap_or_else(|| PathBuf::from("out.mp4"));
-    let total_frames = (duration * fps as f32).round().max(1.0) as u32;
-    let mut encoder = VideoEncoder::new(width, height, fps, &out_path, audio_path.as_deref())?;
-
-    for frame_idx in 0..total_frames {
-        let time_sec = frame_idx as f32 / fps as f32;
-        let rgba = renderer.render_frame(time_sec)?;
-        encoder.write_frame(&rgba)?;
-    }
-
-    encoder.finish()?;
+    render_video_file(scene, &settings, &out_path)?;
     println!(
-        "Rendered {total_frames} frames ({width}x{height} @ {fps} fps) to {}",
+        "Rendered {} frames ({}x{} @ {} fps) to {}",
+        settings.total_frames,
+        settings.width,
+        settings.height,
+        settings.fps,
         out_path.display()
     );
 
