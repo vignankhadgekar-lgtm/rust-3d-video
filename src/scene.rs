@@ -1,0 +1,283 @@
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use glam::{EulerRot, Mat4, Vec3};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SceneConfig {
+    pub preset: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<u32>,
+    pub duration: Option<f32>,
+    pub audio: Option<String>,
+    pub bloom_threshold: Option<f32>,
+    pub bloom_intensity: Option<f32>,
+    pub vignette: Option<f32>,
+    pub fog_density: Option<f32>,
+    #[serde(default = "default_background_color")]
+    pub background_color: [f32; 3],
+    #[serde(default)]
+    pub objects: Vec<SceneObject>,
+    #[serde(default)]
+    pub camera_keyframes: Vec<CameraKeyframe>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ObjectKind {
+    Cube,
+    Plane,
+    Sphere,
+    Cylinder,
+    Glb,
+    Forma,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ObjectKeyframe {
+    pub time: f32,
+    pub position: Option<[f32; 3]>,
+    pub rotation_deg: Option<[f32; 3]>,
+    pub scale: Option<[f32; 3]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OrbitConfig {
+    pub radius: f32,
+    pub speed_deg_per_sec: f32,
+    #[serde(default)]
+    pub phase_deg: f32,
+    #[serde(default)]
+    pub inclination_deg: f32,
+    #[serde(default)]
+    pub center: [f32; 3],
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SceneObject {
+    pub kind: ObjectKind,
+    pub path: Option<String>,
+    #[serde(default = "default_auto_center")]
+    pub auto_center: bool,
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub rotation_deg: [f32; 3],
+    #[serde(default = "default_scale")]
+    pub scale: [f32; 3],
+    pub color: Option<[f32; 3]>,
+    pub metallic: Option<f32>,
+    pub roughness: Option<f32>,
+    pub emissive: Option<[f32; 3]>,
+    pub spin_deg_per_sec: Option<f32>,
+    pub orbit: Option<OrbitConfig>,
+    #[serde(default)]
+    pub keyframes: Vec<ObjectKeyframe>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CameraKeyframe {
+    pub time: f32,
+    pub position: [f32; 3],
+    pub target: [f32; 3],
+    #[serde(default = "default_fov_deg")]
+    pub fov_deg: f32,
+}
+
+fn default_background_color() -> [f32; 3] {
+    [0.06, 0.07, 0.10]
+}
+
+fn default_auto_center() -> bool {
+    true
+}
+
+fn default_scale() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_fov_deg() -> f32 {
+    45.0
+}
+
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// Converts an sRGB `[0..1]` color channel to linear space.
+pub fn srgb_to_linear_channel(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn srgb_to_linear(rgb: [f32; 3]) -> [f32; 3] {
+    [
+        srgb_to_linear_channel(rgb[0]),
+        srgb_to_linear_channel(rgb[1]),
+        srgb_to_linear_channel(rgb[2]),
+    ]
+}
+
+impl SceneObject {
+    fn sample_keyframes(&self, time_sec: f32) -> (Vec3, Vec3, Vec3) {
+        let base_pos = Vec3::from(self.position);
+        let base_rot = Vec3::from(self.rotation_deg);
+        let base_scale = Vec3::from(self.scale);
+
+        let keys = &self.keyframes;
+        if keys.is_empty() {
+            return (base_pos, base_rot, base_scale);
+        }
+
+        let key_vals = |k: &ObjectKeyframe| {
+            (
+                k.position.map(Vec3::from).unwrap_or(base_pos),
+                k.rotation_deg.map(Vec3::from).unwrap_or(base_rot),
+                k.scale.map(Vec3::from).unwrap_or(base_scale),
+            )
+        };
+
+        if keys.len() == 1 || time_sec <= keys[0].time {
+            return key_vals(&keys[0]);
+        }
+        let last = &keys[keys.len() - 1];
+        if time_sec >= last.time {
+            return key_vals(last);
+        }
+
+        for pair in keys.windows(2) {
+            let k0 = &pair[0];
+            let k1 = &pair[1];
+            if time_sec >= k0.time && time_sec <= k1.time {
+                let span = (k1.time - k0.time).max(1e-6);
+                let u = ((time_sec - k0.time) / span).clamp(0.0, 1.0);
+                let e = ease_in_out_cubic(u);
+
+                let (p0, r0, s0) = key_vals(k0);
+                let (p1, r1, s1) = key_vals(k1);
+                return (p0.lerp(p1, e), r0.lerp(r1, e), s0.lerp(s1, e));
+            }
+        }
+
+        key_vals(last)
+    }
+
+    pub fn model_matrix(&self, time_sec: f32) -> Mat4 {
+        let (mut pos, rot_deg, scale_vec) = self.sample_keyframes(time_sec);
+        if let Some(orb) = &self.orbit {
+            let angle = (orb.phase_deg + orb.speed_deg_per_sec * time_sec).to_radians();
+            let inc = orb.inclination_deg.to_radians();
+            let x = orb.radius * angle.cos();
+            let z_flat = -orb.radius * angle.sin();
+            let y = z_flat * inc.sin();
+            let z = z_flat * inc.cos();
+            pos = Vec3::from(orb.center) + Vec3::new(x, y, z);
+        }
+        let translation = Mat4::from_translation(pos);
+        let rx = rot_deg.x.to_radians();
+        let ry = (rot_deg.y + self.spin_deg_per_sec.unwrap_or(0.0) * time_sec).to_radians();
+        let rz = rot_deg.z.to_radians();
+        let rotation = Mat4::from_euler(EulerRot::YXZ, ry, rx, rz);
+        let scale = Mat4::from_scale(scale_vec);
+        translation * rotation * scale
+    }
+}
+
+impl SceneConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read scene file {}", path.display()))?;
+        let mut scene: SceneConfig = serde_json::from_str(&raw)
+            .with_context(|| format!("Failed to parse scene JSON {}", path.display()))?;
+        scene
+            .camera_keyframes
+            .sort_by(|a, b| a.time.total_cmp(&b.time));
+        for obj in &mut scene.objects {
+            obj.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+        }
+        Ok(scene)
+    }
+
+    /// Fallback scene used when `--scene` is not specified.
+    pub fn default_fallback() -> Self {
+        Self {
+            preset: None,
+            width: None,
+            height: None,
+            fps: None,
+            duration: None,
+            audio: None,
+            bloom_threshold: None,
+            bloom_intensity: None,
+            vignette: None,
+            fog_density: None,
+            background_color: default_background_color(),
+            objects: vec![SceneObject {
+                kind: ObjectKind::Cube,
+                path: None,
+                auto_center: true,
+                position: [0.0, 0.0, 0.0],
+                rotation_deg: [15.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+                color: Some([0.85, 0.55, 0.25]),
+                metallic: Some(0.85),
+                roughness: Some(0.25),
+                emissive: None,
+                spin_deg_per_sec: Some(80.0),
+                orbit: None,
+                keyframes: Vec::new(),
+            }],
+            camera_keyframes: vec![CameraKeyframe {
+                time: 0.0,
+                position: [2.0, 1.5, 2.5],
+                target: [0.0, 0.0, 0.0],
+                fov_deg: 45.0,
+            }],
+        }
+    }
+
+    /// Evaluates the interpolated camera `(position, target, fov_deg)` at `time_sec`.
+    pub fn sample_camera(&self, time_sec: f32) -> (Vec3, Vec3, f32) {
+        let keys = &self.camera_keyframes;
+        if keys.is_empty() {
+            return (Vec3::new(2.0, 1.5, 2.5), Vec3::ZERO, 45.0);
+        }
+        if keys.len() == 1 || time_sec <= keys[0].time {
+            let k = &keys[0];
+            return (Vec3::from(k.position), Vec3::from(k.target), k.fov_deg);
+        }
+        let last = &keys[keys.len() - 1];
+        if time_sec >= last.time {
+            return (Vec3::from(last.position), Vec3::from(last.target), last.fov_deg);
+        }
+
+        for pair in keys.windows(2) {
+            let k0 = &pair[0];
+            let k1 = &pair[1];
+            if time_sec >= k0.time && time_sec <= k1.time {
+                let span = (k1.time - k0.time).max(1e-6);
+                let u = ((time_sec - k0.time) / span).clamp(0.0, 1.0);
+                let e = ease_in_out_cubic(u);
+
+                let pos = Vec3::from(k0.position).lerp(Vec3::from(k1.position), e);
+                let target = Vec3::from(k0.target).lerp(Vec3::from(k1.target), e);
+                let fov = k0.fov_deg + (k1.fov_deg - k0.fov_deg) * e;
+                return (pos, target, fov);
+            }
+        }
+
+        (Vec3::from(last.position), Vec3::from(last.target), last.fov_deg)
+    }
+}

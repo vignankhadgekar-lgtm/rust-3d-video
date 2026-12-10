@@ -1,0 +1,83 @@
+# Cyber Core Assembly (Forma-Pipe, Z-up, meters)
+# Multi-material: matte_chassis, brushed_metal, cyan_core (emissive), orange_accent (emissive)
+
+_base_disc = cyl(0.95, 0.18, segs=64)
+  | bevel(top_rim, 0.03, segs=2)
+  | bevel(bottom_rim, 0.02, segs=1)
+
+_base_tower = cyl(0.68, 0.42, segs=64)
+  | move(0, 0, 0.16)
+
+_pillar = box(0.16, 0.24, 1.15)
+  | bevel(top_rim, 0.015, segs=1)
+  | radial(6, r=0.72, axis=z)
+  | move(0, 0, 0.16)
+
+_top_collar = cyl(0.76, 0.16, segs=64)
+  | bevel(top_rim, 0.025, segs=2)
+  | bevel(bottom_rim, 0.02, segs=1)
+  | move(0, 0, 1.24)
+
+_bore = cyl(0.46, 1.80, segs=48)
+  | move(0, 0, -0.10)
+
+chassis = _base_disc
+  | add(_base_tower)
+  | add(_pillar)
+  | add(_top_collar)
+  | cut(_bore)
+  | smooth(angle=35)
+  | mat("matte_chassis", color=(0.08, 0.09, 0.12), metallic=0.25, roughness=0.72)
+
+_ring_outer_1 = cyl(0.86, 0.09, segs=64)
+  | cut(cyl(0.66, 0.20, segs=64))
+  | bevel(top_rim, 0.012, segs=1)
+  | bevel(bottom_rim, 0.012, segs=1)
+  | move(0, 0, 0.48)
+
+_ring_outer_2 = cyl(0.86, 0.09, segs=64)
+  | cut(cyl(0.66, 0.20, segs=64))
+  | bevel(top_rim, 0.012, segs=1)
+  | bevel(bottom_rim, 0.012, segs=1)
+  | move(0, 0, 0.96)
+
+_crown_ring = cyl(0.56, 0.12, segs=64)
+  | cut(cyl(0.38, 0.24, segs=48))
+  | bevel(top_rim, 0.015, segs=2)
+  | move(0, 0, 1.40)
+
+rings = _ring_outer_1
+  | add(_ring_outer_2)
+  | add(_crown_ring)
+  | smooth(angle=35)
+  | mat("brushed_metal", color=(0.80, 0.84, 0.90), metallic=0.95, roughness=0.20)
+
+_core_sphere = sphere(0.32, segs=32)
+  | move(0, 0, 0.78)
+
+_core_rod = cyl(0.14, 1.05, segs=32)
+  | move(0, 0, 0.26)
+
+core = _core_sphere
+  | add(_core_rod)
+  | smooth(angle=35)
+  | mat("cyan_core", color=(0.12, 0.88, 1.0), metallic=0.05, roughness=0.15, emissive=(0.30, 2.8, 4.5))
+
+_accent_ring_low = cyl(0.62, 0.045, segs=48)
+  | cut(cyl(0.52, 0.10, segs=48))
+  | move(0, 0, 0.34)
+
+_accent_ring_mid = cyl(0.50, 0.045, segs=48)
+  | cut(cyl(0.41, 0.10, segs=48))
+  | move(0, 0, 1.18)
+
+_accent_cells = box(0.08, 0.08, 0.55)
+  | radial(6, r=0.56, axis=z)
+  | rot(0, 0, 30)
+  | move(0, 0, 0.50)
+
+accents = _accent_ring_low
+  | add(_accent_ring_mid)
+  | add(_accent_cells)
+  | smooth(angle=35)
+  | mat("orange_accent", color=(1.0, 0.42, 0.08), metallic=0.05, roughness=0.20, emissive=(4.2, 1.15, 0.12))

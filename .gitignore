@@ -1,0 +1,6 @@
+/target/
+target/forma_cache/
+*.mp4
+*.wav
+*.png
+!docs/preview_final.png

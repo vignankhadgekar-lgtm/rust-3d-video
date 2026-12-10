@@ -1,0 +1,13 @@
+# Uranus with 97.8-degree Axial Tilt & Thin Ring (Forma-Pipe, meters, centered at origin)
+
+planet = sphere(0.46, segs=40)
+  | rot(97.8, 0, 0)
+  | smooth(angle=35)
+  | mat("uranus_body", color=(0.24, 0.76, 0.88), metallic=0.05, roughness=0.42)
+
+ring = cyl(0.84, 0.016, segs=64)
+  | cut(cyl(0.76, 0.04, segs=64))
+  | move(0, 0, -0.008)
+  | rot(97.8, 0, 0)
+  | smooth(angle=35)
+  | mat("uranus_ring", color=(0.68, 0.76, 0.82), metallic=0.10, roughness=0.50)

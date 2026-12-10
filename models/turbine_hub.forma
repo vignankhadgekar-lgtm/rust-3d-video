@@ -1,0 +1,45 @@
+# Mechanical / Sci-Fi Turbine Hub (Forma-Pipe, Z-up, meters)
+
+flange = cyl(0.95, 0.22, segs=64)
+  | bevel(top_rim, 0.03, segs=2)
+  | bevel(bottom_rim, 0.02, segs=1)
+
+body = cyl(0.64, 0.54, segs=64)
+  | bevel(top_rim, 0.04, segs=2)
+  | move(0, 0, 0.18)
+
+cap = cone(0.52, 0.34, 0.26)
+  | bevel(top_rim, 0.025, segs=2)
+  | move(0, 0, 0.70)
+
+fin = box(0.30, 0.065, 0.42)
+  | bevel(top_rim, 0.012, segs=1)
+  | rot(0, 16, 0)
+  | radial(12, r=0.68, axis=z)
+  | move(0, 0, 0.24)
+
+bore = cyl(0.20, 1.40, segs=48)
+  | move(0, 0, -0.10)
+
+counterbore = cyl(0.29, 0.35, segs=48)
+  | move(0, 0, 0.76)
+
+bolt_holes = cyl(0.062, 0.40, segs=24)
+  | radial(8, r=0.80, axis=z)
+  | move(0, 0, -0.05)
+
+vent_holes = cyl(0.048, 0.45, segs=20)
+  | rot(90, 0, 0)
+  | radial(6, r=0.48, axis=z)
+  | move(0, 0, 0.56)
+
+hub = flange
+  | add(body)
+  | add(cap)
+  | add(fin)
+  | cut(bore)
+  | cut(counterbore)
+  | cut(bolt_holes)
+  | cut(vent_holes)
+  | smooth(angle=35)
+  | mat("brushed_titanium", color=(0.76, 0.80, 0.85), metallic=0.92, roughness=0.24)

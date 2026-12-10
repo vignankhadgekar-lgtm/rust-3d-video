@@ -1,0 +1,25 @@
+# Jupiter with Equatorial Cloud Bands & Great Red Spot (Forma-Pipe, meters, centered at origin)
+
+body = sphere(0.92, segs=48)
+  | scale(1.0, 1.0, 0.93)
+  | smooth(angle=35)
+  | mat("jupiter_body", color=(0.86, 0.78, 0.66), metallic=0.04, roughness=0.52)
+
+_band_north = cyl(0.925, 0.14, segs=48)
+  | move(0, 0, 0.14)
+  | intersect(sphere(0.928, segs=48) | scale(1.0, 1.0, 0.93))
+
+_band_south = cyl(0.925, 0.16, segs=48)
+  | move(0, 0, -0.26)
+  | intersect(sphere(0.928, segs=48) | scale(1.0, 1.0, 0.93))
+
+bands = _band_north
+  | add(_band_south)
+  | smooth(angle=35)
+  | mat("jupiter_bands", color=(0.68, 0.42, 0.27), metallic=0.04, roughness=0.58)
+
+great_red_spot = sphere(0.18, segs=24)
+  | scale(1.45, 0.55, 0.95)
+  | move(0.85, 0.0, -0.20)
+  | smooth(angle=35)
+  | mat("jupiter_red_spot", color=(0.84, 0.34, 0.18), metallic=0.04, roughness=0.48)

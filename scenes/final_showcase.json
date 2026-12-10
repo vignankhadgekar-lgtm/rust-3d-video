@@ -1,0 +1,126 @@
+{
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "duration": 4.0,
+  "bloom_threshold": 0.95,
+  "bloom_intensity": 0.50,
+  "vignette": 0.25,
+  "background_color": [0.03, 0.04, 0.07],
+  "objects": [
+    {
+      "kind": "plane",
+      "position": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "scale": [80.0, 1.0, 80.0],
+      "color": [0.06, 0.07, 0.10],
+      "metallic": 0.15,
+      "roughness": 0.78
+    },
+    {
+      "kind": "forma",
+      "path": "models/cyber_core.forma",
+      "auto_center": true,
+      "position": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "spin_deg_per_sec": 28.0,
+      "keyframes": [
+        {
+          "time": 0.0,
+          "position": [0.0, 1.8, 0.0],
+          "rotation_deg": [0.0, -45.0, 0.0],
+          "scale": [0.65, 0.65, 0.65]
+        },
+        {
+          "time": 1.4,
+          "position": [0.0, 0.0, 0.0],
+          "rotation_deg": [0.0, 0.0, 0.0],
+          "scale": [1.0, 1.0, 1.0]
+        },
+        {
+          "time": 4.0,
+          "position": [0.0, 0.0, 0.0],
+          "rotation_deg": [0.0, 35.0, 0.0],
+          "scale": [1.0, 1.0, 1.0]
+        }
+      ]
+    },
+    {
+      "kind": "sphere",
+      "position": [-1.8, 0.9, 0.0],
+      "scale": [0.22, 0.22, 0.22],
+      "color": [0.15, 0.90, 1.0],
+      "metallic": 0.1,
+      "roughness": 0.15,
+      "emissive": [0.35, 3.0, 4.5],
+      "keyframes": [
+        {
+          "time": 0.0,
+          "position": [-3.2, 2.2, -1.5],
+          "scale": [0.05, 0.05, 0.05]
+        },
+        {
+          "time": 1.6,
+          "position": [-1.55, 0.95, 0.55],
+          "scale": [0.22, 0.22, 0.22]
+        },
+        {
+          "time": 4.0,
+          "position": [-1.35, 1.15, -0.75],
+          "scale": [0.22, 0.22, 0.22]
+        }
+      ]
+    },
+    {
+      "kind": "cube",
+      "position": [1.8, 0.9, 0.0],
+      "scale": [0.20, 0.20, 0.20],
+      "color": [1.0, 0.45, 0.10],
+      "metallic": 0.1,
+      "roughness": 0.2,
+      "emissive": [4.2, 1.2, 0.15],
+      "spin_deg_per_sec": 75.0,
+      "keyframes": [
+        {
+          "time": 0.0,
+          "position": [3.2, 2.2, 1.5],
+          "rotation_deg": [0.0, 0.0, 0.0],
+          "scale": [0.05, 0.05, 0.05]
+        },
+        {
+          "time": 1.6,
+          "position": [1.55, 0.95, -0.55],
+          "rotation_deg": [35.0, 45.0, 20.0],
+          "scale": [0.20, 0.20, 0.20]
+        },
+        {
+          "time": 4.0,
+          "position": [1.35, 1.15, 0.75],
+          "rotation_deg": [15.0, 90.0, 45.0],
+          "scale": [0.20, 0.20, 0.20]
+        }
+      ]
+    }
+  ],
+  "camera_keyframes": [
+    {
+      "time": 0.0,
+      "position": [3.6, 2.4, 3.6],
+      "target": [0.0, 0.85, 0.0],
+      "fov_deg": 42.0
+    },
+    {
+      "time": 2.0,
+      "position": [0.2, 1.5, 3.5],
+      "target": [0.0, 0.85, 0.0],
+      "fov_deg": 36.0
+    },
+    {
+      "time": 4.0,
+      "position": [-3.4, 2.0, 2.8],
+      "target": [0.0, 0.85, 0.0],
+      "fov_deg": 38.0
+    }
+  ]
+}

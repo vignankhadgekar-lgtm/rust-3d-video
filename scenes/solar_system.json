@@ -1,0 +1,167 @@
+{
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "duration": 6.0,
+  "bloom_threshold": 1.0,
+  "bloom_intensity": 0.55,
+  "vignette": 0.22,
+  "fog_density": 0.008,
+  "background_color": [0.012, 0.015, 0.032],
+  "objects": [
+    {
+      "kind": "sphere",
+      "position": [0.0, 0.0, 0.0],
+      "scale": [3.2, 3.2, 3.2],
+      "color": [1.0, 0.72, 0.22],
+      "metallic": 0.0,
+      "roughness": 0.9,
+      "emissive": [4.8, 2.2, 0.35],
+      "spin_deg_per_sec": 12.0
+    },
+    {
+      "kind": "forma",
+      "path": "models/orbit_guides.forma",
+      "auto_center": false,
+      "position": [0.0, 0.0, 0.0]
+    },
+    {
+      "kind": "sphere",
+      "scale": [0.32, 0.32, 0.32],
+      "color": [0.54, 0.52, 0.56],
+      "metallic": 0.10,
+      "roughness": 0.88,
+      "spin_deg_per_sec": 10.0,
+      "orbit": {
+        "radius": 2.6,
+        "speed_deg_per_sec": 52.0,
+        "phase_deg": 320.0,
+        "inclination_deg": 3.5
+      }
+    },
+    {
+      "kind": "sphere",
+      "scale": [0.58, 0.58, 0.58],
+      "color": [0.88, 0.62, 0.28],
+      "metallic": 0.04,
+      "roughness": 0.55,
+      "spin_deg_per_sec": -8.0,
+      "orbit": {
+        "radius": 3.6,
+        "speed_deg_per_sec": 38.0,
+        "phase_deg": 115.0,
+        "inclination_deg": 2.0
+      }
+    },
+    {
+      "kind": "forma",
+      "path": "models/earth.forma",
+      "auto_center": false,
+      "spin_deg_per_sec": 45.0,
+      "orbit": {
+        "radius": 4.8,
+        "speed_deg_per_sec": 28.0,
+        "phase_deg": 210.0,
+        "inclination_deg": 0.0
+      }
+    },
+    {
+      "kind": "sphere",
+      "scale": [0.42, 0.42, 0.42],
+      "color": [0.78, 0.34, 0.20],
+      "metallic": 0.05,
+      "roughness": 0.82,
+      "spin_deg_per_sec": 42.0,
+      "orbit": {
+        "radius": 6.1,
+        "speed_deg_per_sec": 22.0,
+        "phase_deg": 310.0,
+        "inclination_deg": 1.8
+      }
+    },
+    {
+      "kind": "forma",
+      "path": "models/jupiter.forma",
+      "auto_center": false,
+      "spin_deg_per_sec": 75.0,
+      "orbit": {
+        "radius": 8.6,
+        "speed_deg_per_sec": 14.0,
+        "phase_deg": 42.0,
+        "inclination_deg": 1.2
+      }
+    },
+    {
+      "kind": "forma",
+      "path": "models/saturn.forma",
+      "auto_center": false,
+      "spin_deg_per_sec": 65.0,
+      "orbit": {
+        "radius": 11.6,
+        "speed_deg_per_sec": 10.5,
+        "phase_deg": 155.0,
+        "inclination_deg": 2.2
+      }
+    },
+    {
+      "kind": "forma",
+      "path": "models/uranus.forma",
+      "auto_center": false,
+      "spin_deg_per_sec": -40.0,
+      "orbit": {
+        "radius": 14.4,
+        "speed_deg_per_sec": 7.5,
+        "phase_deg": 205.0,
+        "inclination_deg": 0.8
+      }
+    },
+    {
+      "kind": "sphere",
+      "scale": [0.88, 0.88, 0.88],
+      "color": [0.24, 0.46, 0.88],
+      "metallic": 0.06,
+      "roughness": 0.42,
+      "spin_deg_per_sec": 48.0,
+      "orbit": {
+        "radius": 16.8,
+        "speed_deg_per_sec": 5.5,
+        "phase_deg": 315.0,
+        "inclination_deg": 1.6
+      }
+    },
+    {
+      "kind": "sphere",
+      "scale": [0.24, 0.24, 0.24],
+      "color": [0.68, 0.56, 0.46],
+      "metallic": 0.05,
+      "roughness": 0.85,
+      "spin_deg_per_sec": 18.0,
+      "orbit": {
+        "radius": 19.0,
+        "speed_deg_per_sec": 4.0,
+        "phase_deg": 82.0,
+        "inclination_deg": 8.0
+      }
+    }
+  ],
+  "camera_keyframes": [
+    {
+      "time": 0.0,
+      "position": [0.0, 13.0, 26.5],
+      "target": [0.0, 0.0, 0.0],
+      "fov_deg": 45.0
+    },
+    {
+      "time": 3.0,
+      "position": [15.5, 7.5, 17.5],
+      "target": [0.0, 0.0, 0.0],
+      "fov_deg": 44.0
+    },
+    {
+      "time": 6.0,
+      "position": [-14.5, 9.5, 21.0],
+      "target": [0.0, 0.0, 0.0],
+      "fov_deg": 45.0
+    }
+  ]
+}

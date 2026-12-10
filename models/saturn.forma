@@ -1,0 +1,29 @@
+# Saturn with Multi-Band Rings (Forma-Pipe, meters, centered at origin)
+# Tilted at 26.7 degrees
+
+planet = sphere(0.72, segs=48)
+  | scale(1.0, 1.0, 0.90)
+  | rot(26.7, 0, 0)
+  | smooth(angle=35)
+  | mat("saturn_body", color=(0.86, 0.78, 0.58), metallic=0.05, roughness=0.55)
+
+ring_c = cyl(1.08, 0.018, segs=72)
+  | cut(cyl(0.90, 0.04, segs=72))
+  | move(0, 0, -0.009)
+  | rot(26.7, 0, 0)
+  | smooth(angle=35)
+  | mat("saturn_ring_c", color=(0.56, 0.51, 0.45), metallic=0.05, roughness=0.60)
+
+ring_b = cyl(1.42, 0.020, segs=72)
+  | cut(cyl(1.10, 0.04, segs=72))
+  | move(0, 0, -0.010)
+  | rot(26.7, 0, 0)
+  | smooth(angle=35)
+  | mat("saturn_ring_b", color=(0.85, 0.79, 0.67), metallic=0.08, roughness=0.45)
+
+ring_a = cyl(1.74, 0.018, segs=72)
+  | cut(cyl(1.49, 0.04, segs=72))
+  | move(0, 0, -0.009)
+  | rot(26.7, 0, 0)
+  | smooth(angle=35)
+  | mat("saturn_ring_a", color=(0.72, 0.67, 0.58), metallic=0.05, roughness=0.50)

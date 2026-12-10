@@ -1,0 +1,50 @@
+{
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "duration": 3.0,
+  "background_color": [0.05, 0.06, 0.09],
+  "objects": [
+    {
+      "kind": "plane",
+      "position": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "scale": [80.0, 1.0, 80.0],
+      "color": [0.09, 0.10, 0.13],
+      "metallic": 0.0,
+      "roughness": 0.88
+    },
+    {
+      "kind": "forma",
+      "path": "models/turbine_hub.forma",
+      "auto_center": true,
+      "position": [0.0, 0.0, 0.0],
+      "rotation_deg": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "color": [0.76, 0.80, 0.85],
+      "metallic": 0.92,
+      "roughness": 0.24,
+      "spin_deg_per_sec": 24.0
+    }
+  ],
+  "camera_keyframes": [
+    {
+      "time": 0.0,
+      "position": [2.6, 1.85, 2.8],
+      "target": [0.0, 0.45, 0.0],
+      "fov_deg": 40.0
+    },
+    {
+      "time": 1.5,
+      "position": [0.1, 1.55, 3.3],
+      "target": [0.0, 0.45, 0.0],
+      "fov_deg": 37.0
+    },
+    {
+      "time": 3.0,
+      "position": [-2.7, 1.95, 2.6],
+      "target": [0.0, 0.45, 0.0],
+      "fov_deg": 40.0
+    }
+  ]
+}

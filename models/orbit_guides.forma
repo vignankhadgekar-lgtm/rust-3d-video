@@ -1,0 +1,22 @@
+# Subtle Orbital Path Guides (Forma-Pipe, Z-up -> Y-up in GLB)
+
+_r1 = cyl(2.615, 0.012, segs=96) | cut(cyl(2.585, 0.03, segs=96)) | move(0, 0, -0.006)
+_r2 = cyl(3.615, 0.012, segs=96) | cut(cyl(3.585, 0.03, segs=96)) | move(0, 0, -0.006)
+_r3 = cyl(4.815, 0.012, segs=96) | cut(cyl(4.785, 0.03, segs=96)) | move(0, 0, -0.006)
+_r4 = cyl(6.115, 0.012, segs=96) | cut(cyl(6.085, 0.03, segs=96)) | move(0, 0, -0.006)
+_r5 = cyl(8.620, 0.014, segs=128) | cut(cyl(8.580, 0.03, segs=128)) | move(0, 0, -0.007)
+_r6 = cyl(11.620, 0.014, segs=128) | cut(cyl(11.580, 0.03, segs=128)) | move(0, 0, -0.007)
+_r7 = cyl(14.420, 0.014, segs=128) | cut(cyl(14.380, 0.03, segs=128)) | move(0, 0, -0.007)
+_r8 = cyl(16.820, 0.014, segs=128) | cut(cyl(16.780, 0.03, segs=128)) | move(0, 0, -0.007)
+_r9 = cyl(19.020, 0.014, segs=128) | cut(cyl(18.980, 0.03, segs=128)) | move(0, 0, -0.007)
+
+orbits = _r1
+  | add(_r2)
+  | add(_r3)
+  | add(_r4)
+  | add(_r5)
+  | add(_r6)
+  | add(_r7)
+  | add(_r8)
+  | add(_r9)
+  | mat("orbit_line", color=(0.24, 0.30, 0.42), metallic=0.1, roughness=0.8)
