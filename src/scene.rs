@@ -5,9 +5,39 @@ use anyhow::{anyhow, Context, Result};
 use glam::{EulerRot, Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentPreset {
+    #[default]
+    DarkStudio,
+    BrightStudio,
+    Blueprint,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CutawayKeyframe {
+    pub time: f32,
+    pub offset: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CutawayConfig {
+    #[serde(default = "default_cutaway_normal")]
+    pub normal: [f32; 3],
+    pub offset: Option<f32>,
+    #[serde(default)]
+    pub offset_keyframes: Vec<CutawayKeyframe>,
+    #[serde(default = "default_rim_width")]
+    pub rim_width: f32,
+    #[serde(default = "default_rim_color")]
+    pub rim_color: [f32; 3],
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SceneConfig {
     pub preset: Option<String>,
+    #[serde(default)]
+    pub environment: EnvironmentPreset,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<u32>,
@@ -17,8 +47,8 @@ pub struct SceneConfig {
     pub bloom_intensity: Option<f32>,
     pub vignette: Option<f32>,
     pub fog_density: Option<f32>,
-    #[serde(default = "default_background_color")]
-    pub background_color: [f32; 3],
+    pub background_color: Option<[f32; 3]>,
+    pub cutaway: Option<CutawayConfig>,
     #[serde(default)]
     pub objects: Vec<SceneObject>,
     #[serde(default)]
@@ -65,6 +95,7 @@ pub struct RenderSettings {
 pub struct SceneValidationSummary {
     pub valid: bool,
     pub scene_path: String,
+    pub environment: EnvironmentPreset,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -73,6 +104,7 @@ pub struct SceneValidationSummary {
     pub object_count: usize,
     pub camera_keyframe_count: usize,
     pub model_paths: Vec<String>,
+    pub texture_paths: Vec<String>,
     pub audio_path: Option<String>,
 }
 
@@ -100,8 +132,11 @@ pub struct OrbitConfig {
 pub struct SceneObject {
     pub kind: ObjectKind,
     pub path: Option<String>,
+    pub texture: Option<String>,
     #[serde(default = "default_auto_center")]
     pub auto_center: bool,
+    #[serde(default = "default_cutaway_enabled")]
+    pub cutaway: bool,
     #[serde(default)]
     pub position: [f32; 3],
     #[serde(default)]
@@ -127,12 +162,24 @@ pub struct CameraKeyframe {
     pub fov_deg: f32,
 }
 
-fn default_background_color() -> [f32; 3] {
-    [0.06, 0.07, 0.10]
-}
-
 fn default_auto_center() -> bool {
     true
+}
+
+fn default_cutaway_enabled() -> bool {
+    true
+}
+
+fn default_cutaway_normal() -> [f32; 3] {
+    [1.0, 0.0, 0.0]
+}
+
+fn default_rim_width() -> f32 {
+    0.03
+}
+
+fn default_rim_color() -> [f32; 3] {
+    [1.0, 0.35, 0.08]
 }
 
 fn default_scale() -> [f32; 3] {
@@ -235,6 +282,37 @@ impl SceneObject {
     }
 }
 
+impl CutawayConfig {
+    pub fn normalized_normal(&self) -> Vec3 {
+        Vec3::from(self.normal).normalize_or(Vec3::X)
+    }
+
+    pub fn sample_offset(&self, time_sec: f32) -> f32 {
+        let keys = &self.offset_keyframes;
+        if keys.is_empty() {
+            return self.offset.unwrap_or(0.0);
+        }
+        if keys.len() == 1 || time_sec <= keys[0].time {
+            return keys[0].offset;
+        }
+        let last = &keys[keys.len() - 1];
+        if time_sec >= last.time {
+            return last.offset;
+        }
+        for pair in keys.windows(2) {
+            let k0 = &pair[0];
+            let k1 = &pair[1];
+            if time_sec >= k0.time && time_sec <= k1.time {
+                let span = (k1.time - k0.time).max(1e-6);
+                let u = ((time_sec - k0.time) / span).clamp(0.0, 1.0);
+                let e = ease_in_out_cubic(u);
+                return k0.offset + (k1.offset - k0.offset) * e;
+            }
+        }
+        last.offset
+    }
+}
+
 impl SceneConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
@@ -247,6 +325,11 @@ impl SceneConfig {
         for obj in &mut scene.objects {
             obj.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
         }
+        if let Some(cutaway) = &mut scene.cutaway {
+            cutaway
+                .offset_keyframes
+                .sort_by(|a, b| a.time.total_cmp(&b.time));
+        }
         Ok(scene)
     }
 
@@ -254,6 +337,7 @@ impl SceneConfig {
     pub fn default_fallback() -> Self {
         Self {
             preset: None,
+            environment: EnvironmentPreset::DarkStudio,
             width: None,
             height: None,
             fps: None,
@@ -263,11 +347,14 @@ impl SceneConfig {
             bloom_intensity: None,
             vignette: None,
             fog_density: None,
-            background_color: default_background_color(),
+            background_color: None,
+            cutaway: None,
             objects: vec![SceneObject {
                 kind: ObjectKind::Cube,
                 path: None,
+                texture: None,
                 auto_center: true,
+                cutaway: true,
                 position: [0.0, 0.0, 0.0],
                 rotation_deg: [15.0, 0.0, 0.0],
                 scale: [1.0, 1.0, 1.0],
@@ -371,6 +458,16 @@ impl SceneConfig {
     pub fn validate(&self, scene_path: &Path) -> Result<SceneValidationSummary> {
         let settings = self.resolve_settings(None, None, None, None)?;
         let mut model_paths = Vec::new();
+        let mut texture_paths = Vec::new();
+
+        if let Some(cutaway) = &self.cutaway {
+            if Vec3::from(cutaway.normal).length_squared() <= 1e-8 {
+                return Err(anyhow!("cutaway.normal must be a non-zero vector"));
+            }
+            if !cutaway.rim_width.is_finite() || cutaway.rim_width < 0.0 {
+                return Err(anyhow!("cutaway.rim_width must be a non-negative finite number"));
+            }
+        }
 
         for (obj_idx, obj) in self.objects.iter().enumerate() {
             if matches!(obj.kind, ObjectKind::Glb | ObjectKind::Forma | ObjectKind::Sculta) {
@@ -390,6 +487,18 @@ impl SceneConfig {
                 }
                 model_paths.push(path_str.to_string());
             }
+
+            if let Some(tex_path_str) = &obj.texture {
+                let tex_path = Path::new(tex_path_str);
+                if !tex_path.exists() {
+                    return Err(anyhow!(
+                        "Object {obj_idx} ('{}') references missing texture file: {}",
+                        obj.kind.as_str(),
+                        tex_path.display()
+                    ));
+                }
+                texture_paths.push(tex_path_str.to_string());
+            }
         }
 
         if let Some(audio) = &settings.audio_path {
@@ -401,6 +510,7 @@ impl SceneConfig {
         Ok(SceneValidationSummary {
             valid: true,
             scene_path: scene_path.display().to_string(),
+            environment: self.environment,
             width: settings.width,
             height: settings.height,
             fps: settings.fps,
@@ -409,6 +519,7 @@ impl SceneConfig {
             object_count: self.objects.len(),
             camera_keyframe_count: self.camera_keyframes.len(),
             model_paths,
+            texture_paths,
             audio_path: self.audio.clone(),
         })
     }

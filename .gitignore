@@ -4,3 +4,4 @@ target/forma_cache/
 *.wav
 *.png
 !docs/preview_final.png
+!docs/preview_cutaway.png

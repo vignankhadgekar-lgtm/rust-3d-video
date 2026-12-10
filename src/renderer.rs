@@ -11,8 +11,10 @@ use crate::camera::Camera;
 use crate::encoder::VideoEncoder;
 use crate::forma::compile_forma_to_glb;
 use crate::gltf_loader::load_gltf;
-use crate::mesh::{unit_cube, unit_cylinder, unit_plane, unit_sphere, MeshData, Vertex};
-use crate::scene::{srgb_to_linear, ObjectKind, RenderSettings, SceneConfig};
+use crate::mesh::{unit_cube, unit_cylinder, unit_plane, unit_sphere, MeshData, TextureData, Vertex};
+use crate::scene::{
+    srgb_to_linear, EnvironmentPreset, ObjectKind, RenderSettings, SceneConfig,
+};
 
 const SHADOW_MAP_SIZE: u32 = 2048;
 
@@ -20,9 +22,13 @@ const SHADOW_MAP_SIZE: u32 = 2048;
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct FrameUniforms {
     view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
     light_view_proj: [[f32; 4]; 4],
     camera_pos: [f32; 4],
     fog_color: [f32; 4],
+    cutaway_plane: [f32; 4],
+    cutaway_params: [f32; 4],
+    env_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -57,12 +63,14 @@ struct RenderItem {
     metallic: f32,
     roughness: f32,
     emissive: [f32; 3],
+    cutaway_enabled: bool,
 }
 
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     shadow_pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
     bloom_extract_pipeline: wgpu::RenderPipeline,
     blur_h_pipeline: wgpu::RenderPipeline,
@@ -94,7 +102,60 @@ pub struct Renderer {
     camera: Camera,
     scene: SceneConfig,
     bg_linear: [f32; 3],
+    fog_density: f32,
+    env_mode: f32,
     light_view_proj: Mat4,
+}
+
+fn load_png_texture_data(path: &Path) -> Result<TextureData> {
+    let img = image::open(path)
+        .with_context(|| format!("Failed to load texture image {}", path.display()))?
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    Ok(TextureData {
+        width,
+        height,
+        rgba: img.into_raw(),
+    })
+}
+
+fn create_rgba8_srgb_texture_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    tex_data: &TextureData,
+) -> wgpu::TextureView {
+    let size = wgpu::Extent3d {
+        width: tex_data.width.max(1),
+        height: tex_data.height.max(1),
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &tex_data.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * size.width),
+            rows_per_image: Some(size.height),
+        },
+        size,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 fn compute_light_view_proj() -> Mat4 {
@@ -177,15 +238,48 @@ impl Renderer {
         });
 
         let camera = Camera::new(width, height);
-        let bg_linear = srgb_to_linear(scene.background_color);
-        let fog_density = scene.fog_density.unwrap_or(0.055);
+        let env_mode = match scene.environment {
+            EnvironmentPreset::DarkStudio => 0.0,
+            EnvironmentPreset::BrightStudio => 1.0,
+            EnvironmentPreset::Blueprint => 2.0,
+        };
+        let bg_linear = scene.background_color.map(srgb_to_linear).unwrap_or(match scene.environment {
+            EnvironmentPreset::DarkStudio => srgb_to_linear([0.06, 0.07, 0.10]),
+            EnvironmentPreset::BrightStudio => [0.68, 0.72, 0.78],
+            EnvironmentPreset::Blueprint => [0.022, 0.060, 0.150],
+        });
+        let fog_density = scene.fog_density.unwrap_or(match scene.environment {
+            EnvironmentPreset::DarkStudio => 0.055,
+            EnvironmentPreset::BrightStudio => 0.025,
+            EnvironmentPreset::Blueprint => 0.035,
+        });
         let light_view_proj = compute_light_view_proj();
+        let view_proj = camera.view_proj();
+        let inv_view_proj = view_proj.inverse();
+
+        let (cutaway_active, cutaway_plane, cutaway_params) = match &scene.cutaway {
+            Some(c) => {
+                let n = c.normalized_normal();
+                let off = c.sample_offset(0.0);
+                let rim = srgb_to_linear(c.rim_color);
+                (
+                    1.0,
+                    [n.x, n.y, n.z, off],
+                    [rim[0], rim[1], rim[2], c.rim_width.max(0.0)],
+                )
+            }
+            None => (0.0, [1.0, 0.0, 0.0, 0.0], [1.0, 0.1, 0.01, 0.03]),
+        };
 
         let initial_frame_uniforms = FrameUniforms {
-            view_proj: camera.view_proj().to_cols_array_2d(),
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: inv_view_proj.to_cols_array_2d(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
             camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 1.0],
             fog_color: [bg_linear[0], bg_linear[1], bg_linear[2], fog_density],
+            cutaway_plane,
+            cutaway_params,
+            env_params: [env_mode, cutaway_active, width as f32, height as f32],
         };
 
         let frame_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -221,17 +315,56 @@ impl Renderer {
         let object_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("object-bind-group-layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
             });
+
+        let fallback_white_view = create_rgba8_srgb_texture_view(
+            &device,
+            &queue,
+            "fallback-white-texture",
+            &TextureData {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 255, 255, 255],
+            },
+        );
+        let tex_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material-linear-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         let hdr_format = if rgba16f_renderable {
             wgpu::TextureFormat::Rgba16Float
@@ -313,6 +446,12 @@ impl Renderer {
             ],
         });
 
+        let mesh_cull_mode = if scene.cutaway.is_some() {
+            None
+        } else {
+            Some(wgpu::Face::Back)
+        };
+
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow-pipeline-layout"),
@@ -329,12 +468,17 @@ impl Renderer {
                 buffers: &[Vertex::desc()],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
+                cull_mode: mesh_cull_mode,
                 polygon_mode: wgpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
@@ -349,6 +493,53 @@ impl Renderer {
                     slope_scale: 2.0,
                     clamp: 0.0,
                 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let sky_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("sky-pipeline-layout"),
+                bind_group_layouts: &[&frame_bind_group_layout],
+                push_constant_ranges: &[],
+            });
+
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky-render-pipeline"),
+            layout: Some(&sky_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_sky"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sky"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
@@ -388,7 +579,7 @@ impl Renderer {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
+                cull_mode: mesh_cull_mode,
                 polygon_mode: wgpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
@@ -407,6 +598,19 @@ impl Renderer {
 
         let mut render_items = Vec::new();
         for (obj_idx, obj) in scene.objects.iter().enumerate() {
+            let obj_override_tex_view = match &obj.texture {
+                Some(tex_path) => {
+                    let tex_data = load_png_texture_data(Path::new(tex_path))?;
+                    Some(create_rgba8_srgb_texture_view(
+                        &device,
+                        &queue,
+                        &format!("obj-{obj_idx}-override-tex"),
+                        &tex_data,
+                    ))
+                }
+                None => None,
+            };
+
             let meshes: Vec<MeshData> = match obj.kind {
                 ObjectKind::Cube => vec![unit_cube()],
                 ObjectKind::Plane => vec![unit_plane()],
@@ -447,6 +651,9 @@ impl Renderer {
                     && (mesh.default_roughness - 1.0).abs() < 1e-4
                     && mesh.default_emissive == [0.0, 0.0, 0.0];
 
+                let has_texture =
+                    obj_override_tex_view.is_some() || mesh.base_color_texture.is_some();
+
                 let (base_color_linear, metallic, roughness, emissive) =
                     if is_gltf && !gltf_has_defaults {
                         (
@@ -456,13 +663,35 @@ impl Renderer {
                             mesh.default_emissive,
                         )
                     } else {
+                        let default_color = if has_texture {
+                            [1.0, 1.0, 1.0]
+                        } else {
+                            mesh.default_base_color
+                        };
                         (
-                            obj.color.map(srgb_to_linear).unwrap_or(mesh.default_base_color),
+                            obj.color.map(srgb_to_linear).unwrap_or(default_color),
                             obj.metallic.unwrap_or(mesh.default_metallic),
                             obj.roughness.unwrap_or(mesh.default_roughness),
                             obj.emissive.unwrap_or(mesh.default_emissive),
                         )
                     };
+
+                let mesh_tex_view = if obj_override_tex_view.is_none() {
+                    mesh.base_color_texture.as_ref().map(|tex_data| {
+                        create_rgba8_srgb_texture_view(
+                            &device,
+                            &queue,
+                            &format!("obj-{obj_idx}-sub-{sub_idx}-tex"),
+                            tex_data,
+                        )
+                    })
+                } else {
+                    None
+                };
+                let bound_tex_view = obj_override_tex_view
+                    .as_ref()
+                    .or(mesh_tex_view.as_ref())
+                    .unwrap_or(&fallback_white_view);
 
                 let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-vb")),
@@ -484,7 +713,16 @@ impl Renderer {
                         base_color_linear[2],
                         1.0,
                     ],
-                    material: [metallic, roughness, 0.0, 0.0],
+                    material: [
+                        metallic,
+                        roughness,
+                        if cutaway_active > 0.5 && obj.cutaway {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        0.0,
+                    ],
                     emissive: [emissive[0], emissive[1], emissive[2], 1.0],
                 };
                 let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -495,10 +733,20 @@ impl Renderer {
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-bg")),
                     layout: &object_bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform_buffer.as_entire_binding(),
-                    }],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(bound_tex_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&tex_sampler),
+                        },
+                    ],
                 });
 
                 render_items.push(RenderItem {
@@ -512,6 +760,7 @@ impl Renderer {
                     metallic,
                     roughness,
                     emissive,
+                    cutaway_enabled: obj.cutaway,
                 });
             }
         }
@@ -592,12 +841,16 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/post.wgsl").into()),
         });
 
+        let default_vignette = match scene.environment {
+            EnvironmentPreset::BrightStudio => 0.10,
+            EnvironmentPreset::DarkStudio | EnvironmentPreset::Blueprint => 0.25,
+        };
         let post_uniforms = PostUniforms {
             texel_size: [1.0 / width as f32, 1.0 / height as f32],
             bloom_texel_size: [1.0 / bloom_width as f32, 1.0 / bloom_height as f32],
             bloom_threshold: scene.bloom_threshold.unwrap_or(1.0),
             bloom_intensity: scene.bloom_intensity.unwrap_or(0.45),
-            vignette_strength: scene.vignette.unwrap_or(0.25),
+            vignette_strength: scene.vignette.unwrap_or(default_vignette),
             _pad: 0.0,
         };
         let post_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -763,6 +1016,7 @@ impl Renderer {
             device,
             queue,
             shadow_pipeline,
+            sky_pipeline,
             pipeline,
             bloom_extract_pipeline,
             blur_h_pipeline,
@@ -794,6 +1048,8 @@ impl Renderer {
             camera,
             scene,
             bg_linear,
+            fog_density,
+            env_mode,
             light_view_proj,
         })
     }
@@ -805,12 +1061,41 @@ impl Renderer {
         self.camera.target = cam_target;
         self.camera.fov_y_radians = fov_deg.to_radians();
 
-        let fog_density = self.scene.fog_density.unwrap_or(0.055);
+        let view_proj = self.camera.view_proj();
+        let inv_view_proj = view_proj.inverse();
+        let (cutaway_active, cutaway_plane, cutaway_params) = match &self.scene.cutaway {
+            Some(c) => {
+                let n = c.normalized_normal();
+                let off = c.sample_offset(time_sec);
+                let rim = srgb_to_linear(c.rim_color);
+                (
+                    1.0,
+                    [n.x, n.y, n.z, off],
+                    [rim[0], rim[1], rim[2], c.rim_width.max(0.0)],
+                )
+            }
+            None => (0.0, [1.0, 0.0, 0.0, 0.0], [1.0, 0.1, 0.01, 0.03]),
+        };
+
         let frame_uniforms = FrameUniforms {
-            view_proj: self.camera.view_proj().to_cols_array_2d(),
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: inv_view_proj.to_cols_array_2d(),
             light_view_proj: self.light_view_proj.to_cols_array_2d(),
             camera_pos: [self.camera.eye.x, self.camera.eye.y, self.camera.eye.z, 1.0],
-            fog_color: [self.bg_linear[0], self.bg_linear[1], self.bg_linear[2], fog_density],
+            fog_color: [
+                self.bg_linear[0],
+                self.bg_linear[1],
+                self.bg_linear[2],
+                self.fog_density,
+            ],
+            cutaway_plane,
+            cutaway_params,
+            env_params: [
+                self.env_mode,
+                cutaway_active,
+                self.width as f32,
+                self.height as f32,
+            ],
         };
         self.queue.write_buffer(
             &self.frame_uniform_buffer,
@@ -830,7 +1115,16 @@ impl Renderer {
                     item.base_color_linear[2],
                     1.0,
                 ],
-                material: [item.metallic, item.roughness, 0.0, 0.0],
+                material: [
+                    item.metallic,
+                    item.roughness,
+                    if cutaway_active > 0.5 && item.cutaway_enabled {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    0.0,
+                ],
                 emissive: [item.emissive[0], item.emissive[1], item.emissive[2], 1.0],
             };
             self.queue
@@ -896,6 +1190,12 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+
+            if self.scene.environment != EnvironmentPreset::DarkStudio {
+                render_pass.set_pipeline(&self.sky_pipeline);
+                render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                render_pass.draw(0..3, 0..1);
+            }
 
             render_pass.set_pipeline(&self.pipeline);
             render_pass.set_bind_group(0, &self.frame_bind_group, &[]);

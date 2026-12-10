@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{anyhow, Context, Result};
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::mesh::{MeshData, Vertex};
+use crate::mesh::{MeshData, TextureData, Vertex};
 
 /// Loads a `.glb` or `.gltf` file into one `MeshData` per primitive, preserving
 /// node hierarchy transforms and PBR material factors.
@@ -11,7 +11,7 @@ use crate::mesh::{MeshData, Vertex};
 /// When `auto_center` is `true`, the combined model is uniformly normalized so its
 /// largest dimension is `2.0` units, centered on `X = 0, Z = 0`, and grounded at `Y = 0`.
 pub fn load_gltf(path: &Path, auto_center: bool) -> Result<Vec<MeshData>> {
-    let (document, buffers, _images) =
+    let (document, buffers, images) =
         gltf::import(path).with_context(|| format!("Failed to import glTF/GLB from {}", path.display()))?;
 
     let mut meshes = Vec::new();
@@ -21,7 +21,7 @@ pub fn load_gltf(path: &Path, auto_center: bool) -> Result<Vec<MeshData>> {
         .ok_or_else(|| anyhow!("glTF file {} contains no scenes", path.display()))?;
 
     for node in scene.nodes() {
-        visit_node(&node, Mat4::IDENTITY, &buffers, &mut meshes);
+        visit_node(&node, Mat4::IDENTITY, &buffers, &images, &mut meshes);
     }
 
     if meshes.is_empty() {
@@ -35,10 +35,142 @@ pub fn load_gltf(path: &Path, auto_center: bool) -> Result<Vec<MeshData>> {
     Ok(meshes)
 }
 
+fn gltf_image_to_rgba8(img: &gltf::image::Data) -> Option<TextureData> {
+    let width = img.width;
+    let height = img.height;
+    let expected_pixels = (width as usize).checked_mul(height as usize)?;
+    if expected_pixels == 0 {
+        return None;
+    }
+
+    let rgba = match img.format {
+        gltf::image::Format::R8G8B8A8 => {
+            if img.pixels.len() < expected_pixels * 4 {
+                return None;
+            }
+            img.pixels[..expected_pixels * 4].to_vec()
+        }
+        gltf::image::Format::R8G8B8 => {
+            if img.pixels.len() < expected_pixels * 3 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for rgb in img.pixels[..expected_pixels * 3].chunks_exact(3) {
+                out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+            out
+        }
+        gltf::image::Format::R8G8 => {
+            if img.pixels.len() < expected_pixels * 2 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for rg in img.pixels[..expected_pixels * 2].chunks_exact(2) {
+                out.extend_from_slice(&[rg[0], rg[0], rg[0], rg[1]]);
+            }
+            out
+        }
+        gltf::image::Format::R8 => {
+            if img.pixels.len() < expected_pixels {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for &r in &img.pixels[..expected_pixels] {
+                out.extend_from_slice(&[r, r, r, 255]);
+            }
+            out
+        }
+        gltf::image::Format::R16G16B16A16 => {
+            if img.pixels.len() < expected_pixels * 8 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for px in img.pixels[..expected_pixels * 8].chunks_exact(8) {
+                for ch in px.chunks_exact(2) {
+                    let val = u16::from_ne_bytes([ch[0], ch[1]]);
+                    out.push((val >> 8) as u8);
+                }
+            }
+            out
+        }
+        gltf::image::Format::R16G16B16 => {
+            if img.pixels.len() < expected_pixels * 6 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for px in img.pixels[..expected_pixels * 6].chunks_exact(6) {
+                for ch in px.chunks_exact(2) {
+                    let val = u16::from_ne_bytes([ch[0], ch[1]]);
+                    out.push((val >> 8) as u8);
+                }
+                out.push(255);
+            }
+            out
+        }
+        gltf::image::Format::R16G16 => {
+            if img.pixels.len() < expected_pixels * 4 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for px in img.pixels[..expected_pixels * 4].chunks_exact(4) {
+                let r = (u16::from_ne_bytes([px[0], px[1]]) >> 8) as u8;
+                let a = (u16::from_ne_bytes([px[2], px[3]]) >> 8) as u8;
+                out.extend_from_slice(&[r, r, r, a]);
+            }
+            out
+        }
+        gltf::image::Format::R16 => {
+            if img.pixels.len() < expected_pixels * 2 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for ch in img.pixels[..expected_pixels * 2].chunks_exact(2) {
+                let r = (u16::from_ne_bytes([ch[0], ch[1]]) >> 8) as u8;
+                out.extend_from_slice(&[r, r, r, 255]);
+            }
+            out
+        }
+        gltf::image::Format::R32G32B32FLOAT => {
+            if img.pixels.len() < expected_pixels * 12 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for px in img.pixels[..expected_pixels * 12].chunks_exact(12) {
+                for ch in px.chunks_exact(4) {
+                    let f = f32::from_ne_bytes([ch[0], ch[1], ch[2], ch[3]]);
+                    out.push((f.clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+                out.push(255);
+            }
+            out
+        }
+        gltf::image::Format::R32G32B32A32FLOAT => {
+            if img.pixels.len() < expected_pixels * 16 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(expected_pixels * 4);
+            for px in img.pixels[..expected_pixels * 16].chunks_exact(16) {
+                for ch in px.chunks_exact(4) {
+                    let f = f32::from_ne_bytes([ch[0], ch[1], ch[2], ch[3]]);
+                    out.push((f.clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+            }
+            out
+        }
+    };
+
+    Some(TextureData {
+        width,
+        height,
+        rgba,
+    })
+}
+
 fn visit_node(
     node: &gltf::Node,
     parent_transform: Mat4,
     buffers: &[gltf::buffer::Data],
+    images: &[gltf::image::Data],
     out_meshes: &mut Vec<MeshData>,
 ) {
     let local_transform = Mat4::from_cols_array_2d(&node.transform().matrix());
@@ -75,6 +207,11 @@ fn visit_node(
                 None => vec![[1.0, 1.0, 1.0]; positions.len()],
             };
 
+            let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+                Some(tc) => tc.into_f32().collect(),
+                None => vec![[0.0, 0.0]; positions.len()],
+            };
+
             let (vertices, indices) = match reader.read_normals() {
                 Some(norm_iter) => {
                     let normals: Vec<[f32; 3]> = norm_iter
@@ -88,18 +225,23 @@ fn visit_node(
                             position: pos.to_array(),
                             normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
                             color: colors.get(i).copied().unwrap_or([1.0, 1.0, 1.0]),
+                            uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
                         })
                         .collect();
 
                     (verts, raw_indices)
                 }
-                None => build_flat_normal_mesh(&positions, &colors, &raw_indices),
+                None => build_flat_normal_mesh(&positions, &colors, &uvs, &raw_indices),
             };
 
             let material = primitive.material();
             let pbr = material.pbr_metallic_roughness();
             let base_color = pbr.base_color_factor();
             let emissive = material.emissive_factor();
+            let base_color_texture = pbr
+                .base_color_texture()
+                .and_then(|info| images.get(info.texture().source().index()))
+                .and_then(gltf_image_to_rgba8);
 
             out_meshes.push(MeshData {
                 vertices,
@@ -108,18 +250,20 @@ fn visit_node(
                 default_metallic: pbr.metallic_factor(),
                 default_roughness: pbr.roughness_factor(),
                 default_emissive: emissive,
+                base_color_texture,
             });
         }
     }
 
     for child in node.children() {
-        visit_node(&child, world_transform, buffers, out_meshes);
+        visit_node(&child, world_transform, buffers, images, out_meshes);
     }
 }
 
 fn build_flat_normal_mesh(
     positions: &[Vec3],
     colors: &[[f32; 3]],
+    uvs: &[[f32; 2]],
     raw_indices: &[u32],
 ) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices = Vec::with_capacity(raw_indices.len());
@@ -151,6 +295,7 @@ fn build_flat_normal_mesh(
                 position: positions[idx].to_array(),
                 normal: normal_arr,
                 color: colors.get(idx).copied().unwrap_or([1.0, 1.0, 1.0]),
+                uv: uvs.get(idx).copied().unwrap_or([0.0, 0.0]),
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2]);

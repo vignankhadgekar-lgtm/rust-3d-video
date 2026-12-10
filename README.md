@@ -3,11 +3,14 @@
 A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos. Includes a zero-dependency stdio MCP server (`--mcp`) for AI agent integration.
 
 ![Render Preview](docs/preview_final.png)
+![Cutaway Studio Preview](docs/preview_cutaway.png)
 
 ## Features
 
 - **Headless `wgpu` Rendering**: Offscreen `Rgba8UnormSrgb` color + `Depth32Float` depth targets with automatic software adapter fallback when no hardware GPU is available.
-- **PBR & Post-Processing**: WGSL physically based shading (`shaders/pbr.wgsl`) and post-processing (`shaders/post.wgsl`) with configurable bloom, vignette, and fog.
+- **PBR, UV Image Textures & Post-Processing**: WGSL physically based shading (`shaders/pbr.wgsl`) with `TEXCOORD_0` UV mapping, glTF/GLB `base_color_texture` loading, per-object `"texture"` PNG overrides, and post-processing (`shaders/post.wgsl`) with configurable bloom, vignette, and fog.
+- **Environment Skybox Presets**: Optional `"environment"` preset in `scene.json` (`"dark_studio"` default, `"bright_studio"` gradient studio backdrop with bright 3-point lighting, `"blueprint"` technical dark-blue backdrop with subtle grid).
+- **Animated Cutaway Clipping Planes**: Optional `"cutaway"` plane in `scene.json` with `normal`, static `offset` or cubic ease-in-out `offset_keyframes`, configurable highlight `rim_width` and `rim_color`, and matching shadow-pass clipping so light enters the cut-open interior.
 - **Declarative `scene.json` Timelines**:
   - Built-in primitives (`cube`, `plane`, `sphere`, `cylinder`), `.glb` models, and `.sculta` / `.forma` procedural models (`"kind": "sculta"` or `"kind": "forma"`).
   - Camera and object keyframes with cubic ease-in-out interpolation, continuous spin, and orbital motion.
@@ -38,10 +41,40 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 
 ### Example Scenes
 
+- `scenes/cutaway_studio.json` — Bright studio gradient + animated cutaway slicing through `models/turbine_hub.forma`
 - `scenes/final_showcase.json` — Cyber core showcase with bloom and keyframed camera
 - `scenes/solar_system.json` — Multi-planet orbital simulation
 - `scenes/forma_showcase.json` — Procedural `.forma` turbine hub showcase
 - `scenes/studio_demo.json` — Studio lighting demo
+
+### v0.3.0 `scene.json` Features (`environment`, `texture`, `cutaway`)
+
+```json
+{
+  "environment": "bright_studio",
+  "cutaway": {
+    "normal": [0.82, 0.22, 0.52],
+    "rim_width": 0.032,
+    "rim_color": [1.0, 0.35, 0.08],
+    "offset_keyframes": [
+      { "time": 0.0, "offset": 1.25 },
+      { "time": 2.2, "offset": 0.02 }
+    ]
+  },
+  "objects": [
+    {
+      "kind": "plane",
+      "cutaway": false,
+      "scale": [80.0, 1.0, 80.0],
+      "texture": "textures/studio_grid.png"
+    }
+  ]
+}
+```
+
+- `environment`: `"dark_studio"` (default), `"bright_studio"`, or `"blueprint"`.
+- `texture`: Optional PNG path on any object (or auto-loaded from glTF/GLB `base_color_texture`).
+- `cutaway`: Optional clipping plane with `normal`, static `offset` or `offset_keyframes`, `rim_width` (default `0.03`), and `rim_color` (default `[1.0, 0.35, 0.08]`); set `"cutaway": false` on individual objects (such as a floor plane) to keep them unclipped.
 
 ## CLI Options
 

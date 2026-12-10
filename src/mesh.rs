@@ -6,13 +6,15 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 3],
+    pub uv: [f32; 2],
 }
 
 impl Vertex {
-    const ATTRIBS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+    const ATTRIBS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
         2 => Float32x3,
+        3 => Float32x2,
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
@@ -24,6 +26,13 @@ impl Vertex {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct TextureData {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -31,6 +40,7 @@ pub struct MeshData {
     pub default_metallic: f32,
     pub default_roughness: f32,
     pub default_emissive: [f32; 3],
+    pub base_color_texture: Option<TextureData>,
 }
 
 impl MeshData {
@@ -42,6 +52,7 @@ impl MeshData {
             default_metallic: 0.0,
             default_roughness: 0.5,
             default_emissive: [0.0, 0.0, 0.0],
+            base_color_texture: None,
         }
     }
 }
@@ -69,14 +80,16 @@ pub fn unit_cube() -> MeshData {
 
     let mut vertices = Vec::with_capacity(24);
     let mut indices = Vec::with_capacity(36);
+    let face_uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 
     for (face_idx, (positions, normal)) in faces.into_iter().enumerate() {
         let base = (face_idx * 4) as u32;
-        for position in positions {
+        for (corner_idx, position) in positions.into_iter().enumerate() {
             vertices.push(Vertex {
                 position,
                 normal,
                 color: white,
+                uv: face_uvs[corner_idx],
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -92,10 +105,10 @@ pub fn unit_plane() -> MeshData {
     let color = [1.0, 1.0, 1.0];
 
     let vertices = vec![
-        Vertex { position: [-h, 0.0, h], normal, color },
-        Vertex { position: [h, 0.0, h], normal, color },
-        Vertex { position: [h, 0.0, -h], normal, color },
-        Vertex { position: [-h, 0.0, -h], normal, color },
+        Vertex { position: [-h, 0.0, h], normal, color, uv: [0.0, 1.0] },
+        Vertex { position: [h, 0.0, h], normal, color, uv: [1.0, 1.0] },
+        Vertex { position: [h, 0.0, -h], normal, color, uv: [1.0, 0.0] },
+        Vertex { position: [-h, 0.0, -h], normal, color, uv: [0.0, 0.0] },
     ];
     let indices = vec![0, 1, 2, 0, 2, 3];
 
@@ -115,7 +128,8 @@ pub fn unit_cylinder(segments: u32) -> MeshData {
     // Side wall
     let side_base = 0u32;
     for i in 0..=segs {
-        let theta = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let u = i as f32 / segs as f32;
+        let theta = u * std::f32::consts::TAU;
         let nx = theta.cos();
         let nz = -theta.sin();
         let x = radius * nx;
@@ -125,11 +139,13 @@ pub fn unit_cylinder(segments: u32) -> MeshData {
             position: [x, -half_h, z],
             normal: [nx, 0.0, nz],
             color,
+            uv: [u, 1.0],
         });
         vertices.push(Vertex {
             position: [x, half_h, z],
             normal: [nx, 0.0, nz],
             color,
+            uv: [u, 0.0],
         });
     }
 
@@ -147,14 +163,18 @@ pub fn unit_cylinder(segments: u32) -> MeshData {
         position: [0.0, half_h, 0.0],
         normal: [0.0, 1.0, 0.0],
         color,
+        uv: [0.5, 0.5],
     });
     let top_ring_start = vertices.len() as u32;
     for i in 0..=segs {
         let theta = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let c = theta.cos();
+        let s = theta.sin();
         vertices.push(Vertex {
-            position: [radius * theta.cos(), half_h, -radius * theta.sin()],
+            position: [radius * c, half_h, -radius * s],
             normal: [0.0, 1.0, 0.0],
             color,
+            uv: [0.5 + 0.5 * c, 0.5 - 0.5 * s],
         });
     }
     for i in 0..segs {
@@ -171,14 +191,18 @@ pub fn unit_cylinder(segments: u32) -> MeshData {
         position: [0.0, -half_h, 0.0],
         normal: [0.0, -1.0, 0.0],
         color,
+        uv: [0.5, 0.5],
     });
     let bot_ring_start = vertices.len() as u32;
     for i in 0..=segs {
         let theta = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let c = theta.cos();
+        let s = theta.sin();
         vertices.push(Vertex {
-            position: [radius * theta.cos(), -half_h, -radius * theta.sin()],
+            position: [radius * c, -half_h, -radius * s],
             normal: [0.0, -1.0, 0.0],
             color,
+            uv: [0.5 + 0.5 * c, 0.5 + 0.5 * s],
         });
     }
     for i in 0..segs {
@@ -203,12 +227,14 @@ pub fn unit_sphere(stacks: u32, slices: u32) -> MeshData {
     let mut indices = Vec::with_capacity((stacks * slices * 6) as usize);
 
     for r in 0..=stacks {
-        let phi = (r as f32 / stacks as f32) * std::f32::consts::PI;
+        let v = r as f32 / stacks as f32;
+        let phi = v * std::f32::consts::PI;
         let sin_phi = phi.sin();
         let cos_phi = phi.cos();
 
         for c in 0..=slices {
-            let theta = (c as f32 / slices as f32) * std::f32::consts::TAU;
+            let u = c as f32 / slices as f32;
+            let theta = u * std::f32::consts::TAU;
             let nx = sin_phi * theta.cos();
             let ny = cos_phi;
             let nz = -sin_phi * theta.sin();
@@ -217,6 +243,7 @@ pub fn unit_sphere(stacks: u32, slices: u32) -> MeshData {
                 position: [radius * nx, radius * ny, radius * nz],
                 normal: [nx, ny, nz],
                 color,
+                uv: [u, v],
             });
         }
     }
