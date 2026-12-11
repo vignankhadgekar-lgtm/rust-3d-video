@@ -197,6 +197,82 @@ pub struct ShotCameraConfig {
     pub keyframes: Vec<CameraKeyframe>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticlePreset {
+    Sakura,
+    Sparkles,
+    Smoke,
+    Sparks,
+    Confetti,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ParticleEmitterConfig {
+    pub preset: ParticlePreset,
+    #[serde(default)]
+    pub origin: [f32; 3],
+    #[serde(default = "default_particle_spread")]
+    pub spread: [f32; 3],
+    #[serde(default = "default_particle_count")]
+    pub count: u32,
+    pub size: Option<f32>,
+    #[serde(default = "default_particle_speed")]
+    pub speed: f32,
+    #[serde(default)]
+    pub start: f32,
+    pub end: Option<f32>,
+    pub color: Option<[f32; 3]>,
+    #[serde(default = "default_particle_seed")]
+    pub seed: u32,
+    pub step_fps: Option<f32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpriteSheetConfig {
+    pub cols: u32,
+    pub rows: u32,
+    pub fps: f32,
+    #[serde(rename = "loop", default = "default_spritesheet_loop")]
+    pub loop_anim: bool,
+    pub start_frame: Option<u32>,
+    pub end_frame: Option<u32>,
+}
+
+impl SpriteSheetConfig {
+    pub fn sample_uv_rect(&self, time_sec: f32, step_fps: Option<f32>) -> [f32; 4] {
+        let cols = self.cols.max(1);
+        let rows = self.rows.max(1);
+        let total_cells = cols.saturating_mul(rows).max(1);
+        let start = self.start_frame.unwrap_or(0).min(total_cells - 1);
+        let end = self
+            .end_frame
+            .unwrap_or(total_cells - 1)
+            .min(total_cells - 1)
+            .max(start);
+        let span = end - start + 1;
+
+        let t = quantize_step_time(time_sec, step_fps).max(0.0);
+        let frame_offset = if self.fps <= 0.0 || span <= 1 {
+            0
+        } else {
+            let raw = (t * self.fps + 1e-5).floor() as u32;
+            if self.loop_anim {
+                raw % span
+            } else {
+                raw.min(span - 1)
+            }
+        };
+        let frame_idx = start + frame_offset;
+        let col = frame_idx % cols;
+        let row = frame_idx / cols;
+
+        let u_scale = 1.0 / cols as f32;
+        let v_scale = 1.0 / rows as f32;
+        [col as f32 * u_scale, row as f32 * v_scale, u_scale, v_scale]
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ShotConfig {
     pub duration: f32,
@@ -222,6 +298,7 @@ pub struct ShotConfig {
     pub cutaway: Option<CutawayConfig>,
     pub objects: Option<Vec<SceneObject>>,
     pub overlays: Option<Vec<OverlayConfig>>,
+    pub particles: Option<Vec<ParticleEmitterConfig>>,
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +401,8 @@ pub struct SceneConfig {
     pub cutaway: Option<CutawayConfig>,
     pub vfx: Option<VfxConfig>,
     #[serde(default)]
+    pub particles: Vec<ParticleEmitterConfig>,
+    #[serde(default)]
     pub overlays: Vec<OverlayConfig>,
     #[serde(default)]
     pub shots: Vec<ShotConfig>,
@@ -418,6 +497,7 @@ pub struct SceneObject {
     pub path: Option<String>,
     pub texture: Option<String>,
     pub size: Option<[f32; 2]>,
+    pub spritesheet: Option<SpriteSheetConfig>,
     #[serde(default)]
     pub billboard: bool,
     #[serde(default = "default_sprite_unlit")]
@@ -532,6 +612,26 @@ fn default_pop_in() -> bool {
 
 fn default_transition_duration() -> f32 {
     0.25
+}
+
+fn default_spritesheet_loop() -> bool {
+    true
+}
+
+fn default_particle_spread() -> [f32; 3] {
+    [2.0, 2.0, 2.0]
+}
+
+fn default_particle_count() -> u32 {
+    40
+}
+
+fn default_particle_speed() -> f32 {
+    1.0
+}
+
+fn default_particle_seed() -> u32 {
+    1
 }
 
 pub fn quantize_step_time(time_sec: f32, step_fps: Option<f32>) -> f32 {
@@ -877,6 +977,7 @@ impl SceneConfig {
             step_fps: None,
             cutaway: None,
             vfx: None,
+            particles: Vec::new(),
             overlays: Vec::new(),
             shots: Vec::new(),
             objects: vec![SceneObject {
@@ -884,6 +985,7 @@ impl SceneConfig {
                 path: None,
                 texture: None,
                 size: None,
+                spritesheet: None,
                 billboard: false,
                 unlit: true,
                 auto_center: true,
@@ -1143,6 +1245,9 @@ impl SceneConfig {
                 if let Some(objs) = &shot.objects {
                     s.objects = objs.clone();
                 }
+                if let Some(particles) = &shot.particles {
+                    s.particles = particles.clone();
+                }
                 if let Some(cam) = &shot.camera {
                     let existing_cam = s.camera.get_or_insert_with(CameraSettings::default);
                     if let Some(p) = cam.projection {
@@ -1272,6 +1377,41 @@ impl SceneConfig {
             }
         }
 
+        for (p_idx, p) in self.particles.iter().enumerate() {
+            if p.spread.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                return Err(anyhow!(
+                    "particles[{p_idx}].spread components must be non-negative finite numbers"
+                ));
+            }
+            if let Some(sz) = p.size {
+                if !sz.is_finite() || sz <= 0.0 {
+                    return Err(anyhow!(
+                        "particles[{p_idx}].size must be a positive finite number"
+                    ));
+                }
+            }
+            if !p.speed.is_finite() || p.speed < 0.0 {
+                return Err(anyhow!(
+                    "particles[{p_idx}].speed must be a non-negative finite number"
+                ));
+            }
+            if !p.start.is_finite() {
+                return Err(anyhow!("particles[{p_idx}].start must be finite"));
+            }
+            if let Some(end) = p.end {
+                if !end.is_finite() || end < p.start {
+                    return Err(anyhow!("particles[{p_idx}].end must be >= start"));
+                }
+            }
+            if let Some(step) = p.step_fps {
+                if !step.is_finite() || step <= 0.0 {
+                    return Err(anyhow!(
+                        "particles[{p_idx}].step_fps must be a positive finite number"
+                    ));
+                }
+            }
+        }
+
         for (obj_idx, obj) in self.objects.iter().enumerate() {
             if let Some(step) = obj.step_fps {
                 if !step.is_finite() || step <= 0.0 {
@@ -1312,6 +1452,33 @@ impl SceneConfig {
                         ));
                     }
                 }
+                if let Some(ss) = &obj.spritesheet {
+                    if ss.cols == 0 || ss.rows == 0 {
+                        return Err(anyhow!(
+                            "Object {obj_idx} ('sprite') spritesheet cols and rows must be >= 1"
+                        ));
+                    }
+                    if !ss.fps.is_finite() || ss.fps < 0.0 {
+                        return Err(anyhow!(
+                            "Object {obj_idx} ('sprite') spritesheet fps must be a non-negative finite number"
+                        ));
+                    }
+                    let total_cells = ss.cols.saturating_mul(ss.rows);
+                    let start = ss.start_frame.unwrap_or(0);
+                    let end = ss.end_frame.unwrap_or(total_cells - 1);
+                    if start >= total_cells || end >= total_cells || end < start {
+                        return Err(anyhow!(
+                            "Object {obj_idx} ('sprite') spritesheet start_frame/end_frame out of range for {}x{} sheet",
+                            ss.cols,
+                            ss.rows
+                        ));
+                    }
+                }
+            } else if obj.spritesheet.is_some() {
+                return Err(anyhow!(
+                    "Object {obj_idx} ('{}') has 'spritesheet', which is only valid for kind 'sprite'",
+                    obj.kind.as_str()
+                ));
             }
 
             if let Some(tex_path_str) = &obj.texture {

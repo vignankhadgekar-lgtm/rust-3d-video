@@ -1,0 +1,160 @@
+{
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "duration": 4.0,
+  "environment": "anime_sunset",
+  "shading": "toon",
+  "toon": {
+    "bands": 3,
+    "shadow_tint": [0.22, 0.24, 0.42],
+    "rim_strength": 0.80,
+    "specular_threshold": 0.85,
+    "halftone": false
+  },
+  "outline": {
+    "enabled": true,
+    "width": 0.022,
+    "color": [0.06, 0.05, 0.09]
+  },
+  "bloom_threshold": 1.15,
+  "bloom_intensity": 0.38,
+  "vignette": 0.14,
+  "objects": [
+    {
+      "kind": "forma",
+      "path": "models/mecha_core.forma",
+      "auto_center": true,
+      "position": [0.68, 0.15, -0.15],
+      "rotation_deg": [8.0, -28.0, 0.0],
+      "scale": [1.02, 1.02, 1.02],
+      "spin_deg_per_sec": 26.0,
+      "keyframes": [
+        {
+          "time": 0.0,
+          "position": [0.68, 0.10, -0.15],
+          "rotation_deg": [8.0, -28.0, -4.0]
+        },
+        {
+          "time": 2.0,
+          "position": [0.68, 0.24, -0.15],
+          "rotation_deg": [4.0, -10.0, 4.0]
+        },
+        {
+          "time": 4.0,
+          "position": [0.68, 0.10, -0.15],
+          "rotation_deg": [8.0, 12.0, -4.0]
+        }
+      ]
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/chibi_bot_sheet.png",
+      "size": [1.38, 1.38],
+      "billboard": true,
+      "unlit": true,
+      "spritesheet": {
+        "cols": 4,
+        "rows": 1,
+        "fps": 6.0,
+        "loop": true
+      },
+      "position": [-1.05, 0.62, 0.55],
+      "keyframes": [
+        {
+          "time": 0.0,
+          "position": [-1.05, 0.58, 0.55],
+          "scale": [1.0, 1.0, 1.0]
+        },
+        {
+          "time": 1.1,
+          "position": [-1.05, 0.72, 0.55],
+          "scale": [1.03, 1.03, 1.0],
+          "easing": "ease_out_back"
+        },
+        {
+          "time": 2.4,
+          "position": [-1.05, 0.60, 0.55],
+          "scale": [1.0, 1.0, 1.0]
+        },
+        {
+          "time": 4.0,
+          "position": [-1.05, 0.58, 0.55],
+          "scale": [1.0, 1.0, 1.0]
+        }
+      ]
+    },
+    {
+      "kind": "sphere",
+      "position": [1.95, 1.0, 0.0],
+      "scale": [0.13, 0.13, 0.13],
+      "color": [0.22, 0.92, 1.0],
+      "metallic": 0.1,
+      "roughness": 0.2,
+      "emissive": [0.30, 2.10, 3.60],
+      "orbit": {
+        "radius": 1.38,
+        "speed_deg_per_sec": 90.0,
+        "phase_deg": 25.0,
+        "inclination_deg": 18.0,
+        "center": [0.68, 0.92, -0.15]
+      }
+    }
+  ],
+  "particles": [
+    {
+      "preset": "sakura",
+      "origin": [0.0, 1.05, 0.35],
+      "spread": [6.2, 3.6, 3.0],
+      "count": 48,
+      "size": 0.11,
+      "speed": 0.85,
+      "start": 0.0,
+      "seed": 7
+    },
+    {
+      "preset": "sparkles",
+      "origin": [0.68, 0.92, -0.05],
+      "spread": [2.45, 1.85, 1.4],
+      "count": 26,
+      "size": 0.14,
+      "speed": 1.15,
+      "start": 0.0,
+      "seed": 42
+    }
+  ],
+  "overlays": [
+    {
+      "kind": "speech_bubble",
+      "text": "Sakura Skies!",
+      "start": 0.2,
+      "end": 3.8,
+      "position": [0.24, 0.18],
+      "scale": 0.95,
+      "bg_color": [1.0, 0.98, 0.95],
+      "color": [0.08, 0.07, 0.12],
+      "outline_color": [0.06, 0.05, 0.09],
+      "pop_in": true
+    }
+  ],
+  "camera_keyframes": [
+    {
+      "time": 0.0,
+      "position": [1.95, 1.08, 4.15],
+      "target": [-0.08, 0.88, 0.0],
+      "fov_deg": 40.0
+    },
+    {
+      "time": 2.0,
+      "position": [2.45, 1.18, 3.95],
+      "target": [-0.02, 0.90, 0.0],
+      "fov_deg": 39.0
+    },
+    {
+      "time": 4.0,
+      "position": [1.95, 1.08, 4.15],
+      "target": [-0.08, 0.88, 0.0],
+      "fov_deg": 40.0
+    }
+  ]
+}

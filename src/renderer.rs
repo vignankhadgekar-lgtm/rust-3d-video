@@ -17,6 +17,7 @@ use crate::mesh::{
     Vertex,
 };
 use crate::overlay::composite_overlays;
+use crate::particles::{build_particle_vertices, ParticleVertex};
 use crate::scene::{
     srgb_to_linear, CameraProjection, EasingCurve, EnvironmentPreset, ObjectKind, OverlayConfig,
     RenderSettings, ResolvedShot, SceneConfig, ShadingMode, TransitionKind,
@@ -49,6 +50,7 @@ struct ObjectUniforms {
     base_color: [f32; 4],
     material: [f32; 4],
     emissive: [f32; 4],
+    uv_rect: [f32; 4],
 }
 
 #[repr(C)]
@@ -109,6 +111,9 @@ pub struct Renderer {
     pipeline_nocull: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     sprite_pipeline: wgpu::RenderPipeline,
+    particle_pipeline: wgpu::RenderPipeline,
+    particle_vertex_buffer: wgpu::Buffer,
+    particle_vertex_capacity: usize,
     bloom_extract_pipeline: wgpu::RenderPipeline,
     blur_h_pipeline: wgpu::RenderPipeline,
     blur_v_pipeline: wgpu::RenderPipeline,
@@ -426,6 +431,7 @@ fn build_shot_render_state(
                     if is_sprite && obj.unlit { 1.0 } else { 0.0 },
                 ],
                 emissive: [emissive[0], emissive[1], emissive[2], 1.0],
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
             };
             let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-ub")),
@@ -1034,6 +1040,63 @@ impl Renderer {
             cache: None,
         });
 
+        let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("particles-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/particles.wgsl").into()),
+        });
+        let particle_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("particle-pipeline-layout"),
+                bind_group_layouts: &[&frame_bind_group_layout],
+                push_constant_ranges: &[],
+            });
+        let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("particle-render-pipeline"),
+            layout: Some(&particle_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &particle_shader,
+                entry_point: Some("vs_particle"),
+                buffers: &[ParticleVertex::desc()],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &particle_shader,
+                entry_point: Some("fs_particle"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let particle_vertex_capacity = 256usize;
+        let particle_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particle-vertex-buffer"),
+            size: (particle_vertex_capacity * std::mem::size_of::<ParticleVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let texture_size = wgpu::Extent3d {
             width,
             height,
@@ -1315,6 +1378,9 @@ impl Renderer {
             pipeline_nocull,
             outline_pipeline,
             sprite_pipeline,
+            particle_pipeline,
+            particle_vertex_buffer,
+            particle_vertex_capacity,
             bloom_extract_pipeline,
             blur_h_pipeline,
             blur_v_pipeline,
@@ -1431,7 +1497,8 @@ impl Renderer {
 
         let mut sprite_draw_order: Vec<(usize, f32)> = Vec::new();
         for (idx, item) in shot.render_items.iter().enumerate() {
-            let model = shot.scene.objects[item.object_index].model_matrix_for_camera(
+            let obj_cfg = &shot.scene.objects[item.object_index];
+            let model = obj_cfg.model_matrix_for_camera(
                 time_sec,
                 shot.scene.step_fps,
                 cam_pos,
@@ -1443,6 +1510,12 @@ impl Renderer {
                 let view_depth = (world_center - cam_pos).dot(cam_forward);
                 sprite_draw_order.push((idx, view_depth));
             }
+            let obj_step_fps = obj_cfg.step_fps.or(shot.scene.step_fps);
+            let uv_rect = obj_cfg
+                .spritesheet
+                .as_ref()
+                .map(|ss| ss.sample_uv_rect(time_sec, obj_step_fps))
+                .unwrap_or([0.0, 0.0, 1.0, 1.0]);
             let normal_mat = model.inverse().transpose();
             let obj_uniforms = ObjectUniforms {
                 model: model.to_cols_array_2d(),
@@ -1468,11 +1541,39 @@ impl Renderer {
                     },
                 ],
                 emissive: [item.emissive[0], item.emissive[1], item.emissive[2], 1.0],
+                uv_rect,
             };
             self.queue
                 .write_buffer(&item.uniform_buffer, 0, bytemuck::bytes_of(&obj_uniforms));
         }
         sprite_draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let particle_vertices = build_particle_vertices(
+            &shot.scene.particles,
+            time_sec,
+            cam_pos,
+            cam_target,
+        );
+        let num_particle_verts = particle_vertices.len() as u32;
+        if !particle_vertices.is_empty() {
+            let needed = particle_vertices.len();
+            if needed > self.particle_vertex_capacity {
+                let new_cap = needed.next_power_of_two();
+                self.particle_vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("particle-vertex-buffer"),
+                    size: (new_cap * std::mem::size_of::<ParticleVertex>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.particle_vertex_capacity = new_cap;
+            }
+            self.queue.write_buffer(
+                &self.particle_vertex_buffer,
+                0,
+                bytemuck::cast_slice(&particle_vertices),
+            );
+        }
+        let shot = &self.shots[shot_idx];
 
         let shadow_pipeline = if shot.scene.cutaway.is_some() {
             &self.shadow_pipeline_nocull
@@ -1600,6 +1701,13 @@ impl Renderer {
                     );
                     render_pass.draw_indexed(0..item.num_indices, 0, 0..1);
                 }
+            }
+
+            if num_particle_verts > 0 {
+                render_pass.set_pipeline(&self.particle_pipeline);
+                render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, self.particle_vertex_buffer.slice(..));
+                render_pass.draw(0..num_particle_verts, 0..1);
             }
         }
 

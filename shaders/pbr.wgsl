@@ -19,6 +19,7 @@ struct ObjectUniforms {
     base_color: vec4<f32>,
     material: vec4<f32>,
     emissive: vec4<f32>,
+    uv_rect: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -259,7 +260,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     );
     out.world_normal = normalize(normal_3x3 * in.normal);
     out.color = in.color;
-    out.uv = in.uv;
+    out.uv = in.uv * object.uv_rect.zw + object.uv_rect.xy;
     return out;
 }
 

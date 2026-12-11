@@ -5,6 +5,7 @@ mod gltf_loader;
 mod mcp;
 mod mesh;
 mod overlay;
+mod particles;
 mod renderer;
 mod scene;
 

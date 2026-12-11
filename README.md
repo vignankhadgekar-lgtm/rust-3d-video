@@ -2,17 +2,21 @@
 
 A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos. Includes a zero-dependency stdio MCP server (`--mcp`) for AI agent integration.
 
-| 9:16 Multi-Shot Short (`shots` + `overlays`) | Anime Action VFX (`step_fps` + `vfx`) | 2.5D Hybrid Parallax (`cartoon_pastel`) |
+| Living Anime (`spritesheet` + `particles`) | 9:16 Multi-Shot Short (`shots` + `overlays`) | Anime Action VFX (`step_fps` + `vfx`) |
 | :---: | :---: | :---: |
-| ![9:16 Multi-Shot Short Preview](docs/preview_short.png) | ![Anime Action Preview](docs/preview_action.png) | ![2.5D Hybrid Preview](docs/preview_25d.png) |
+| ![Living Anime Preview](docs/preview_particles.png) | ![9:16 Multi-Shot Short Preview](docs/preview_short.png) | ![Anime Action Preview](docs/preview_action.png) |
 
-| Anime / Toon (`anime_sunset`) | Bright Studio Cutaway (`bright_studio`) | Dark Studio PBR (`dark_studio`) |
+| 2.5D Hybrid Parallax (`cartoon_pastel`) | Anime / Toon (`anime_sunset`) | Bright Studio Cutaway (`bright_studio`) |
 | :---: | :---: | :---: |
-| ![Anime Toon Preview](docs/preview_anime.png) | ![Cutaway Studio Preview](docs/preview_cutaway.png) | ![Dark Studio PBR Preview](docs/preview_final.png) |
+| ![2.5D Hybrid Preview](docs/preview_25d.png) | ![Anime Toon Preview](docs/preview_anime.png) | ![Cutaway Studio Preview](docs/preview_cutaway.png) |
+
+> Plus PBR Dark Studio (`dark_studio`): ![Dark Studio PBR Preview](docs/preview_final.png)
 
 ## Features
 
 - **Headless `wgpu` Rendering**: Offscreen `Rgba8UnormSrgb` color + `Depth32Float` depth targets with automatic software adapter fallback when no hardware GPU is available.
+- **2D Sprite-Sheet Flipbooks (`spritesheet`)**: Optional grid flipbook animation (`cols`, `rows`, `fps`, `loop`, `start_frame?`, `end_frame?`) on `"kind": "sprite"` objects, respecting `step_fps` for frame-by-frame 2D character/FX animation in 2D or 2.5D/3D space.
+- **Deterministic Stylized Particle Emitters (`particles`)**: Time-based `f(seed, t)` billboard SDF particle emitters (global or per-shot) supporting `"sakura"`, `"sparkles"`, `"smoke"` (with crisp dark ink outlines), `"sparks"`, and `"confetti"` with `origin`, `spread`, `count`, `size`, `speed`, `start`/`end`, `color`, and `seed`.
 - **Multi-Shot Timelines & Transitions (`shots`)**: Optional `"shots"` array with per-shot `duration`, `transition` (`"cut"`, `"fade_black"`, `"flash_white"`, `"wipe_left"`), `transition_duration`, and per-shot overrides for `environment`, `shading`, `camera`, `vfx`, `cutaway`, `objects`, and `overlays`.
 - **Zero-Dependency 2D Speech Bubbles & Kinetic Captions (`overlays`)**: Pure-Rust SDF bold comic glyph renderer (`src/overlay.rs`) supporting `"caption"` and `"speech_bubble"` overlays with thick ink outlines, drop shadows, and `ease_out_back` pop-in animation — works identically in PNG previews and MP4/GIF renders with no system font dependencies.
 - **Cartoon Easing, Squash-and-Stretch & "Animate on Twos"**: Per-keyframe `"easing"` (`linear`, `ease_in_out_cubic`, `ease_out_back`, `ease_out_elastic`, `ease_out_bounce`, `step`), non-uniform 3-axis `scale: [sx, sy, sz]` on 3D meshes and 2D sprites, and optional `"step_fps"` (e.g. `12.0`) on objects or globally so objects animate on twos while the camera stays smooth at full fps.
@@ -52,6 +56,7 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 
 ### Example Scenes
 
+- `scenes/anime_living_showcase.json` — Living anime scene combining a 4-frame animated 2D mascot sprite sheet (`assets/sprites/chibi_bot_sheet.png`), drifting `"sakura"` petals, `"sparkles"`, a pop-in `"speech_bubble"`, and cel-shaded `models/mecha_core.forma`
 - `scenes/cartoon_short_demo.json` — 3-shot `9:16` cartoon Short (`cartoon_pastel` 2.5D + speech bubble -> `wipe_left` -> `anime_sunset` action + caption -> `flash_white` -> `bright_studio` cutaway + caption)
 - `scenes/anime_action_showcase.json` — Anime action showcase with `"step_fps": 12.0`, squash-and-stretch (`ease_out_bounce` / `ease_out_back`), radial `speed_lines`, `impact_frames`, and `camera_shake`
 - `scenes/hybrid_25d_showcase.json` — 2.5D orthographic parallax combining multiplane RGBA sprites (`assets/sprites/*.png`) with cel-shaded 3D `models/mecha_core.forma` in `"cartoon_pastel"`
@@ -61,6 +66,44 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 - `scenes/solar_system.json` — Multi-planet orbital simulation
 - `scenes/forma_showcase.json` — Procedural `.forma` turbine hub showcase
 - `scenes/studio_demo.json` — Studio lighting demo
+
+### v0.8.0 `scene.json` Features (`spritesheet`, `particles`)
+
+```json
+{
+  "objects": [
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/chibi_bot_sheet.png",
+      "size": [1.38, 1.38],
+      "billboard": true,
+      "spritesheet": { "cols": 4, "rows": 1, "fps": 6.0, "loop": true }
+    }
+  ],
+  "particles": [
+    {
+      "preset": "sakura",
+      "origin": [0.0, 1.05, 0.35],
+      "spread": [6.2, 3.6, 3.0],
+      "count": 48,
+      "size": 0.11,
+      "speed": 0.85,
+      "seed": 7
+    },
+    {
+      "preset": "sparkles",
+      "origin": [0.68, 0.92, -0.05],
+      "spread": [2.25, 1.75, 1.4],
+      "count": 28,
+      "size": 0.22,
+      "seed": 42
+    }
+  ]
+}
+```
+
+- `spritesheet` (on `"kind": "sprite"`): `{ "cols": u32, "rows": u32, "fps": f32, "loop": bool, "start_frame"?: u32, "end_frame"?: u32 }`. Computes deterministic UV frame offsets (respecting `step_fps`) so 2D sprite sheets animate frame-by-frame in 2D/2.5D/3D scenes.
+- `particles` (global or per-shot): Deterministic `f(seed, t)` procedural SDF billboard quads supporting `"sakura"`, `"sparkles"`, `"smoke"` (cartoon puffs with dark ink outlines), `"sparks"`, and `"confetti"`, with configurable `origin`, `spread`, `count` (default `40`), `size`, `speed`, `start`/`end`, `color`, and `seed`.
 
 ### v0.7.0 `scene.json` Features (`shots`, `overlays`, `render_gif`)
 
@@ -261,6 +304,7 @@ Run `rust-3d-video --mcp` to start the stdio MCP server (protocol version `2024-
 │   ├── main.rs         # CLI entry point & render loop
 │   ├── mcp.rs          # Zero-dependency stdio JSON-RPC 2.0 MCP server
 │   ├── overlay.rs      # Pure-Rust 2D SDF comic speech bubbles & kinetic captions
+│   ├── particles.rs    # Deterministic stylized cartoon/anime particle emitters
 │   ├── renderer.rs     # Headless wgpu pipeline & post-processing
 │   ├── scene.rs        # scene.json schema, validation & keyframe/orbit evaluation
 │   ├── camera.rs       # Right-handed Y-up perspective camera
@@ -270,6 +314,7 @@ Run `rust-3d-video --mcp` to start the stdio MCP server (protocol version `2024-
 │   └── encoder.rs      # Raw RGBA pipe to ffmpeg
 ├── shaders/
 │   ├── basic.wgsl
+│   ├── particles.wgsl
 │   ├── pbr.wgsl
 │   └── post.wgsl
 ├── scenes/             # Example scene.json timelines
