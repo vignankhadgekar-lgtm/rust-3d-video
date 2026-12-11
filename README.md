@@ -2,17 +2,19 @@
 
 A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos. Includes a zero-dependency stdio MCP server (`--mcp`) for AI agent integration.
 
-| Anime Action VFX (`step_fps` + `vfx`) | 2.5D Hybrid Parallax (`cartoon_pastel`) | Anime / Toon (`anime_sunset`) |
+| 9:16 Multi-Shot Short (`shots` + `overlays`) | Anime Action VFX (`step_fps` + `vfx`) | 2.5D Hybrid Parallax (`cartoon_pastel`) |
 | :---: | :---: | :---: |
-| ![Anime Action Preview](docs/preview_action.png) | ![2.5D Hybrid Preview](docs/preview_25d.png) | ![Anime Toon Preview](docs/preview_anime.png) |
+| ![9:16 Multi-Shot Short Preview](docs/preview_short.png) | ![Anime Action Preview](docs/preview_action.png) | ![2.5D Hybrid Preview](docs/preview_25d.png) |
 
-| Bright Studio Cutaway (`bright_studio`) | Dark Studio PBR (`dark_studio`) |
-| :---: | :---: |
-| ![Cutaway Studio Preview](docs/preview_cutaway.png) | ![Dark Studio PBR Preview](docs/preview_final.png) |
+| Anime / Toon (`anime_sunset`) | Bright Studio Cutaway (`bright_studio`) | Dark Studio PBR (`dark_studio`) |
+| :---: | :---: | :---: |
+| ![Anime Toon Preview](docs/preview_anime.png) | ![Cutaway Studio Preview](docs/preview_cutaway.png) | ![Dark Studio PBR Preview](docs/preview_final.png) |
 
 ## Features
 
 - **Headless `wgpu` Rendering**: Offscreen `Rgba8UnormSrgb` color + `Depth32Float` depth targets with automatic software adapter fallback when no hardware GPU is available.
+- **Multi-Shot Timelines & Transitions (`shots`)**: Optional `"shots"` array with per-shot `duration`, `transition` (`"cut"`, `"fade_black"`, `"flash_white"`, `"wipe_left"`), `transition_duration`, and per-shot overrides for `environment`, `shading`, `camera`, `vfx`, `cutaway`, `objects`, and `overlays`.
+- **Zero-Dependency 2D Speech Bubbles & Kinetic Captions (`overlays`)**: Pure-Rust SDF bold comic glyph renderer (`src/overlay.rs`) supporting `"caption"` and `"speech_bubble"` overlays with thick ink outlines, drop shadows, and `ease_out_back` pop-in animation — works identically in PNG previews and MP4/GIF renders with no system font dependencies.
 - **Cartoon Easing, Squash-and-Stretch & "Animate on Twos"**: Per-keyframe `"easing"` (`linear`, `ease_in_out_cubic`, `ease_out_back`, `ease_out_elastic`, `ease_out_bounce`, `step`), non-uniform 3-axis `scale: [sx, sy, sz]` on 3D meshes and 2D sprites, and optional `"step_fps"` (e.g. `12.0`) on objects or globally so objects animate on twos while the camera stays smooth at full fps.
 - **Anime Action VFX (`vfx`)**: Procedural radial `"speed_lines"` around screen edges (keeping the center clear), 1-3 frame `"impact_frames"` (`flash`, `high_contrast`, `invert`), and deterministic decaying `"camera_shake"`.
 - **2D Orthographic Camera & Transparent 2D Sprites**: Optional `"projection": "orthographic"` with keyframeable `"ortho_height"` for 2D/2.5D parallax scenes, plus `"kind": "sprite"` RGBA PNG cutout cards (`size`, `billboard`, `unlit`) sorted back-to-front with alpha blending.
@@ -26,7 +28,7 @@ A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and 
   - Aspect presets (`"16:9"` for 1920x1080, `"9:16"` for 1080x1920) and optional audio track muxing.
 - **Sculta & Forma CLI Integration**: External CLI invocation (`eval --strict --scene --out <cache>.glb`) cached under `target/forma_cache/`. Auto-detects the binary in order: `SCULTA_BIN`, `FORMA_BIN`, `sculta` on `PATH`, `forma` on `PATH`, `~/.cargo/bin/sculta`, `~/.cargo/bin/forma`.
 - **Direct `ffmpeg` Streaming**: Pipes raw RGBA frames to `ffmpeg` (`libx264`, `yuv420p`, `+faststart`, optional AAC audio) with no intermediate image sequences on disk.
-- **Zero-Dependency Stdio MCP Server (`--mcp`)**: Exposes `validate_scene`, `render_preview`, and `render_video` over newline-delimited JSON-RPC 2.0.
+- **Zero-Dependency Stdio MCP Server (`--mcp`)**: Exposes `validate_scene`, `render_preview`, `render_video`, and `render_gif` over newline-delimited JSON-RPC 2.0.
 - **Fast Frame Previews**: `--preview-frame <N>` renders a single frame to PNG for rapid iteration.
 
 ## Prerequisites
@@ -50,6 +52,7 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 
 ### Example Scenes
 
+- `scenes/cartoon_short_demo.json` — 3-shot `9:16` cartoon Short (`cartoon_pastel` 2.5D + speech bubble -> `wipe_left` -> `anime_sunset` action + caption -> `flash_white` -> `bright_studio` cutaway + caption)
 - `scenes/anime_action_showcase.json` — Anime action showcase with `"step_fps": 12.0`, squash-and-stretch (`ease_out_bounce` / `ease_out_back`), radial `speed_lines`, `impact_frames`, and `camera_shake`
 - `scenes/hybrid_25d_showcase.json` — 2.5D orthographic parallax combining multiplane RGBA sprites (`assets/sprites/*.png`) with cel-shaded 3D `models/mecha_core.forma` in `"cartoon_pastel"`
 - `scenes/anime_showcase.json` — Anime / toon cel-shaded `models/mecha_core.forma` in `"anime_sunset"` with 3D ink outlines
@@ -58,6 +61,37 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 - `scenes/solar_system.json` — Multi-planet orbital simulation
 - `scenes/forma_showcase.json` — Procedural `.forma` turbine hub showcase
 - `scenes/studio_demo.json` — Studio lighting demo
+
+### v0.7.0 `scene.json` Features (`shots`, `overlays`, `render_gif`)
+
+```json
+{
+  "preset": "9:16",
+  "shots": [
+    {
+      "duration": 2.0,
+      "transition": "wipe_left",
+      "transition_duration": 0.30,
+      "environment": "cartoon_pastel",
+      "shading": "toon",
+      "overlays": [
+        {
+          "kind": "speech_bubble",
+          "text": "Ready to launch!",
+          "start": 0.15,
+          "end": 1.95,
+          "position": [0.42, 0.25],
+          "scale": 0.95,
+          "pop_in": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `shots`: Optional array of shots rendered into one continuous video. Each shot takes `duration`, `transition` (`"cut"` default, `"fade_black"`, `"flash_white"`, `"wipe_left"`), `transition_duration` (default `0.25`), and optional overrides for `environment`, `shading`, `camera`, `camera_keyframes`, `vfx`, `cutaway`, `objects`, and `overlays`.
+- `overlays` (global or per-shot): `"kind": "caption"` or `"speech_bubble"`, `text`, `start`, `end`, `position` (`[x, y]` in `0.0..1.0`), `scale` (default `1.0`), optional `color` / `bg_color` / `outline_color`, and `pop_in` (default `true`, `ease_out_back`).
 
 ### v0.6.0 `scene.json` Features (`easing`, `step_fps`, `vfx`)
 
@@ -218,6 +252,7 @@ Run `rust-3d-video --mcp` to start the stdio MCP server (protocol version `2024-
 - `validate_scene(scene_path)` — Parses `scene.json`, verifies referenced model and audio files exist, and returns a JSON summary.
 - `render_preview(scene_path, out_path, frame?)` — Renders a single PNG preview frame (defaults to frame `0`).
 - `render_video(scene_path, out_path)` — Renders the full MP4 video.
+- `render_gif(scene_path, out_path, fps?, width?)` — Renders a crisp animated GIF via FFmpeg `palettegen`/`paletteuse`.
 
 ## Project Structure
 
@@ -225,6 +260,7 @@ Run `rust-3d-video --mcp` to start the stdio MCP server (protocol version `2024-
 ├── src/
 │   ├── main.rs         # CLI entry point & render loop
 │   ├── mcp.rs          # Zero-dependency stdio JSON-RPC 2.0 MCP server
+│   ├── overlay.rs      # Pure-Rust 2D SDF comic speech bubbles & kinetic captions
 │   ├── renderer.rs     # Headless wgpu pipeline & post-processing
 │   ├── scene.rs        # scene.json schema, validation & keyframe/orbit evaluation
 │   ├── camera.rs       # Right-handed Y-up perspective camera

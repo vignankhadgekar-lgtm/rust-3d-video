@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 
-use crate::renderer::{render_preview_file, render_video_file};
+use crate::renderer::{render_gif_file, render_preview_file, render_video_file};
 use crate::scene::SceneConfig;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -102,6 +102,35 @@ fn tools_list_payload() -> Value {
                         "out_path": {
                             "type": "string",
                             "description": "Output MP4 file path"
+                        }
+                    },
+                    "required": ["scene_path", "out_path"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "render_gif",
+                "description": "Render an animated GIF from a scene.json file via headless wgpu and ffmpeg palettegen/paletteuse.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scene_path": {
+                            "type": "string",
+                            "description": "Path to the scene.json file"
+                        },
+                        "out_path": {
+                            "type": "string",
+                            "description": "Output GIF file path"
+                        },
+                        "fps": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Frames per second (optional; defaults to min(scene fps, 15))"
+                        },
+                        "width": {
+                            "type": "integer",
+                            "minimum": 2,
+                            "description": "Output width in pixels (optional; height scales proportionally)"
                         }
                     },
                     "required": ["scene_path", "out_path"],
@@ -210,6 +239,55 @@ fn call_render_video(args: &Map<String, Value>) -> std::result::Result<Value, St
     })
 }
 
+fn call_render_gif(args: &Map<String, Value>) -> std::result::Result<Value, String> {
+    let scene_path_str = required_string_arg(args, "scene_path")?;
+    let out_path_str = required_string_arg(args, "out_path")?;
+    let fps_arg = optional_u32_arg(args, "fps")?;
+    let width_arg = optional_u32_arg(args, "width")?;
+
+    if fps_arg == Some(0) {
+        return Err("Argument 'fps' must be greater than 0".to_string());
+    }
+    if width_arg == Some(0) {
+        return Err("Argument 'width' must be greater than 0".to_string());
+    }
+
+    let scene_path = Path::new(scene_path_str);
+    let out_path = Path::new(out_path_str);
+
+    let outcome = (|| -> Result<String> {
+        let scene = SceneConfig::load(scene_path)?;
+        let base_settings = scene.resolve_settings(None, None, None, None)?;
+        let target_fps = fps_arg.unwrap_or_else(|| base_settings.fps.min(15).max(1));
+        let (target_w, target_h) = match width_arg {
+            Some(w) => {
+                let scaled_h = ((base_settings.height as f32
+                    * (w as f32 / base_settings.width.max(1) as f32))
+                    .round() as u32)
+                    .max(2);
+                (Some(w), Some(scaled_h))
+            }
+            None => (None, None),
+        };
+        let settings = scene.resolve_settings(target_w, target_h, Some(target_fps), None)?;
+        render_gif_file(scene, &settings, out_path)?;
+        let payload = json!({
+            "out_path": out_path.display().to_string(),
+            "total_frames": settings.total_frames,
+            "width": settings.width,
+            "height": settings.height,
+            "fps": settings.fps,
+            "duration": settings.duration,
+        });
+        Ok(serde_json::to_string_pretty(&payload)?)
+    })();
+
+    Ok(match outcome {
+        Ok(json_text) => tool_text_result(json_text, false),
+        Err(err) => tool_text_result(format!("{err:#}"), true),
+    })
+}
+
 fn handle_tools_call(id: Value, params: Option<&Value>) -> Value {
     let Some(params_obj) = params.and_then(|v| v.as_object()) else {
         return jsonrpc_error(id, -32602, "Invalid params: expected object");
@@ -231,6 +309,7 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> Value {
         "validate_scene" => call_validate_scene(args),
         "render_preview" => call_render_preview(args),
         "render_video" => call_render_video(args),
+        "render_gif" => call_render_gif(args),
         other => return jsonrpc_error(id, -32602, format!("Unknown tool: {other}")),
     };
 

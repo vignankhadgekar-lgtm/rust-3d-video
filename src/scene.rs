@@ -149,6 +149,90 @@ pub struct VfxConfig {
     pub camera_shake: Vec<CameraShakeConfig>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayKind {
+    #[default]
+    Caption,
+    SpeechBubble,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OverlayConfig {
+    #[serde(default)]
+    pub kind: OverlayKind,
+    pub text: String,
+    #[serde(default)]
+    pub start: f32,
+    pub end: Option<f32>,
+    #[serde(default = "default_overlay_pos")]
+    pub position: [f32; 2],
+    #[serde(default = "default_overlay_scale")]
+    pub scale: f32,
+    pub color: Option<[f32; 3]>,
+    pub bg_color: Option<[f32; 3]>,
+    pub outline_color: Option<[f32; 3]>,
+    #[serde(default = "default_pop_in")]
+    pub pop_in: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    #[default]
+    Cut,
+    FadeBlack,
+    FlashWhite,
+    WipeLeft,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ShotCameraConfig {
+    pub projection: Option<CameraProjection>,
+    pub ortho_height: Option<f32>,
+    pub position: Option<[f32; 3]>,
+    pub target: Option<[f32; 3]>,
+    pub fov_deg: Option<f32>,
+    #[serde(default)]
+    pub keyframes: Vec<CameraKeyframe>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ShotConfig {
+    pub duration: f32,
+    #[serde(default)]
+    pub transition: TransitionKind,
+    #[serde(default = "default_transition_duration")]
+    pub transition_duration: f32,
+    pub environment: Option<EnvironmentPreset>,
+    pub shading: Option<ShadingMode>,
+    pub projection: Option<CameraProjection>,
+    pub ortho_height: Option<f32>,
+    pub step_fps: Option<f32>,
+    pub bloom_threshold: Option<f32>,
+    pub bloom_intensity: Option<f32>,
+    pub vignette: Option<f32>,
+    pub fog_density: Option<f32>,
+    pub background_color: Option<[f32; 3]>,
+    pub toon: Option<ToonConfig>,
+    pub outline: Option<OutlineConfig>,
+    pub camera: Option<ShotCameraConfig>,
+    pub camera_keyframes: Option<Vec<CameraKeyframe>>,
+    pub vfx: Option<VfxConfig>,
+    pub cutaway: Option<CutawayConfig>,
+    pub objects: Option<Vec<SceneObject>>,
+    pub overlays: Option<Vec<OverlayConfig>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedShot {
+    pub duration: f32,
+    pub transition: TransitionKind,
+    pub transition_duration: f32,
+    pub scene: SceneConfig,
+    pub shot_overlays: Vec<OverlayConfig>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ToonConfig {
     #[serde(default = "default_toon_bands")]
@@ -240,6 +324,10 @@ pub struct SceneConfig {
     pub cutaway: Option<CutawayConfig>,
     pub vfx: Option<VfxConfig>,
     #[serde(default)]
+    pub overlays: Vec<OverlayConfig>,
+    #[serde(default)]
+    pub shots: Vec<ShotConfig>,
+    #[serde(default)]
     pub objects: Vec<SceneObject>,
     #[serde(default)]
     pub camera_keyframes: Vec<CameraKeyframe>,
@@ -297,6 +385,7 @@ pub struct SceneValidationSummary {
     pub total_frames: u32,
     pub object_count: usize,
     pub camera_keyframe_count: usize,
+    pub shot_count: usize,
     pub model_paths: Vec<String>,
     pub texture_paths: Vec<String>,
     pub audio_path: Option<String>,
@@ -427,6 +516,22 @@ fn default_speed_lines_color() -> [f32; 3] {
 
 fn default_speed_lines_density() -> f32 {
     48.0
+}
+
+fn default_overlay_pos() -> [f32; 2] {
+    [0.5, 0.82]
+}
+
+fn default_overlay_scale() -> f32 {
+    1.0
+}
+
+fn default_pop_in() -> bool {
+    true
+}
+
+fn default_transition_duration() -> f32 {
+    0.25
 }
 
 pub fn quantize_step_time(time_sec: f32, step_fps: Option<f32>) -> f32 {
@@ -686,32 +791,64 @@ impl CutawayConfig {
     }
 }
 
+fn sort_scene_timelines(scene: &mut SceneConfig) {
+    scene
+        .camera_keyframes
+        .sort_by(|a, b| a.time.total_cmp(&b.time));
+    for obj in &mut scene.objects {
+        obj.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+    if let Some(cutaway) = &mut scene.cutaway {
+        cutaway
+            .offset_keyframes
+            .sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+    if let Some(vfx) = &mut scene.vfx {
+        if let Some(sl) = &mut vfx.speed_lines {
+            sl.intensity_keyframes
+                .sort_by(|a, b| a.time.total_cmp(&b.time));
+        }
+        vfx.impact_frames
+            .sort_by(|a, b| a.time.total_cmp(&b.time));
+        vfx.camera_shake
+            .sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+}
+
 impl SceneConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("Failed to read scene file {}", path.display()))?;
         let mut scene: SceneConfig = serde_json::from_str(&raw)
             .with_context(|| format!("Failed to parse scene JSON {}", path.display()))?;
-        scene
-            .camera_keyframes
-            .sort_by(|a, b| a.time.total_cmp(&b.time));
-        for obj in &mut scene.objects {
-            obj.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
-        }
-        if let Some(cutaway) = &mut scene.cutaway {
-            cutaway
-                .offset_keyframes
-                .sort_by(|a, b| a.time.total_cmp(&b.time));
-        }
-        if let Some(vfx) = &mut scene.vfx {
-            if let Some(sl) = &mut vfx.speed_lines {
-                sl.intensity_keyframes
+        sort_scene_timelines(&mut scene);
+        for shot in &mut scene.shots {
+            if let Some(kfs) = &mut shot.camera_keyframes {
+                kfs.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+            if let Some(cam) = &mut shot.camera {
+                cam.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+            if let Some(objs) = &mut shot.objects {
+                for obj in objs {
+                    obj.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+                }
+            }
+            if let Some(cutaway) = &mut shot.cutaway {
+                cutaway
+                    .offset_keyframes
                     .sort_by(|a, b| a.time.total_cmp(&b.time));
             }
-            vfx.impact_frames
-                .sort_by(|a, b| a.time.total_cmp(&b.time));
-            vfx.camera_shake
-                .sort_by(|a, b| a.time.total_cmp(&b.time));
+            if let Some(vfx) = &mut shot.vfx {
+                if let Some(sl) = &mut vfx.speed_lines {
+                    sl.intensity_keyframes
+                        .sort_by(|a, b| a.time.total_cmp(&b.time));
+                }
+                vfx.impact_frames
+                    .sort_by(|a, b| a.time.total_cmp(&b.time));
+                vfx.camera_shake
+                    .sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
         }
         Ok(scene)
     }
@@ -740,6 +877,8 @@ impl SceneConfig {
             step_fps: None,
             cutaway: None,
             vfx: None,
+            overlays: Vec::new(),
+            shots: Vec::new(),
             objects: vec![SceneObject {
                 kind: ObjectKind::Cube,
                 path: None,
@@ -882,7 +1021,15 @@ impl SceneConfig {
         let width = width_override.or(self.width).or(preset_w).unwrap_or(1280);
         let height = height_override.or(self.height).or(preset_h).unwrap_or(720);
         let fps = fps_override.or(self.fps).unwrap_or(30);
-        let duration = duration_override.or(self.duration).unwrap_or(3.0);
+        let shots_total_duration = if self.shots.is_empty() {
+            None
+        } else {
+            Some(self.shots.iter().map(|s| s.duration).sum::<f32>())
+        };
+        let duration = duration_override
+            .or(shots_total_duration)
+            .or(self.duration)
+            .unwrap_or(3.0);
 
         if width == 0 || height == 0 {
             return Err(anyhow!("width and height must be greater than 0"));
@@ -931,11 +1078,114 @@ impl SceneConfig {
         }
     }
 
-    pub fn validate(&self, scene_path: &Path) -> Result<SceneValidationSummary> {
-        let settings = self.resolve_settings(None, None, None, None)?;
-        let mut model_paths = Vec::new();
-        let mut texture_paths = Vec::new();
+    pub fn resolve_shots(&self) -> Vec<ResolvedShot> {
+        if self.shots.is_empty() {
+            let mut single = self.clone();
+            single.shots.clear();
+            return vec![ResolvedShot {
+                duration: self.duration.unwrap_or(3.0),
+                transition: TransitionKind::Cut,
+                transition_duration: 0.0,
+                shot_overlays: self.overlays.clone(),
+                scene: single,
+            }];
+        }
 
+        self.shots
+            .iter()
+            .map(|shot| {
+                let mut s = self.clone();
+                s.shots.clear();
+                s.overlays.clear();
+                s.duration = Some(shot.duration);
+                if let Some(env) = shot.environment {
+                    s.environment = env;
+                }
+                if let Some(sh) = shot.shading {
+                    s.shading = sh;
+                }
+                if let Some(proj) = shot.projection {
+                    s.projection = proj;
+                }
+                if let Some(oh) = shot.ortho_height {
+                    s.ortho_height = Some(oh);
+                }
+                if let Some(step) = shot.step_fps {
+                    s.step_fps = Some(step);
+                }
+                if let Some(bt) = shot.bloom_threshold {
+                    s.bloom_threshold = Some(bt);
+                }
+                if let Some(bi) = shot.bloom_intensity {
+                    s.bloom_intensity = Some(bi);
+                }
+                if let Some(v) = shot.vignette {
+                    s.vignette = Some(v);
+                }
+                if let Some(fd) = shot.fog_density {
+                    s.fog_density = Some(fd);
+                }
+                if let Some(bg) = shot.background_color {
+                    s.background_color = Some(bg);
+                }
+                if let Some(t) = &shot.toon {
+                    s.toon = Some(t.clone());
+                }
+                if let Some(o) = &shot.outline {
+                    s.outline = Some(o.clone());
+                }
+                if let Some(vfx) = &shot.vfx {
+                    s.vfx = Some(vfx.clone());
+                }
+                if let Some(cutaway) = &shot.cutaway {
+                    s.cutaway = Some(cutaway.clone());
+                }
+                if let Some(objs) = &shot.objects {
+                    s.objects = objs.clone();
+                }
+                if let Some(cam) = &shot.camera {
+                    let existing_cam = s.camera.get_or_insert_with(CameraSettings::default);
+                    if let Some(p) = cam.projection {
+                        existing_cam.projection = Some(p);
+                    }
+                    if let Some(oh) = cam.ortho_height {
+                        existing_cam.ortho_height = Some(oh);
+                    }
+                    if !cam.keyframes.is_empty() {
+                        s.camera_keyframes = cam.keyframes.clone();
+                    } else if cam.position.is_some() || cam.target.is_some() {
+                        s.camera_keyframes = vec![CameraKeyframe {
+                            time: 0.0,
+                            position: cam.position.unwrap_or([2.0, 1.5, 2.5]),
+                            target: cam.target.unwrap_or([0.0, 0.0, 0.0]),
+                            fov_deg: cam.fov_deg.unwrap_or(45.0),
+                            ortho_height: cam.ortho_height,
+                            easing: None,
+                        }];
+                    }
+                }
+                if let Some(kfs) = &shot.camera_keyframes {
+                    s.camera_keyframes = kfs.clone();
+                }
+                sort_scene_timelines(&mut s);
+
+                ResolvedShot {
+                    duration: shot.duration,
+                    transition: shot.transition,
+                    transition_duration: shot.transition_duration.max(0.0),
+                    shot_overlays: shot.overlays.clone().unwrap_or_default(),
+                    scene: s,
+                }
+            })
+            .collect()
+    }
+
+    fn validate_single_scene(
+        &self,
+        model_paths: &mut Vec<String>,
+        texture_paths: &mut Vec<String>,
+        overlays: &[OverlayConfig],
+    ) -> Result<()> {
         let base_ortho = self.resolved_base_ortho_height();
         if !base_ortho.is_finite() || base_ortho <= 0.0 {
             return Err(anyhow!("ortho_height must be a positive finite number"));
@@ -1008,6 +1258,20 @@ impl SceneConfig {
             }
         }
 
+        for (ov_idx, ov) in overlays.iter().enumerate() {
+            if !ov.scale.is_finite() || ov.scale <= 0.0 {
+                return Err(anyhow!("overlays[{ov_idx}].scale must be a positive finite number"));
+            }
+            if !ov.start.is_finite() {
+                return Err(anyhow!("overlays[{ov_idx}].start must be a finite number"));
+            }
+            if let Some(end) = ov.end {
+                if !end.is_finite() || end < ov.start {
+                    return Err(anyhow!("overlays[{ov_idx}].end must be >= start"));
+                }
+            }
+        }
+
         for (obj_idx, obj) in self.objects.iter().enumerate() {
             if let Some(step) = obj.step_fps {
                 if !step.is_finite() || step <= 0.0 {
@@ -1032,7 +1296,9 @@ impl SceneConfig {
                         model_path.display()
                     ));
                 }
-                model_paths.push(path_str.to_string());
+                if !model_paths.iter().any(|p| p == path_str) {
+                    model_paths.push(path_str.to_string());
+                }
             }
 
             if obj.kind == ObjectKind::Sprite {
@@ -1057,7 +1323,45 @@ impl SceneConfig {
                         tex_path.display()
                     ));
                 }
-                texture_paths.push(tex_path_str.to_string());
+                if !texture_paths.iter().any(|p| p == tex_path_str) {
+                    texture_paths.push(tex_path_str.to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self, scene_path: &Path) -> Result<SceneValidationSummary> {
+        let settings = self.resolve_settings(None, None, None, None)?;
+        let mut model_paths = Vec::new();
+        let mut texture_paths = Vec::new();
+
+        if self.shots.is_empty() {
+            self.validate_single_scene(&mut model_paths, &mut texture_paths, &self.overlays)?;
+        } else {
+            for (shot_idx, shot) in self.shots.iter().enumerate() {
+                if !shot.duration.is_finite() || shot.duration <= 0.0 {
+                    return Err(anyhow!(
+                        "shots[{shot_idx}].duration must be a positive finite number"
+                    ));
+                }
+                if !shot.transition_duration.is_finite() || shot.transition_duration < 0.0 {
+                    return Err(anyhow!(
+                        "shots[{shot_idx}].transition_duration must be a non-negative finite number"
+                    ));
+                }
+            }
+            for ov in &self.overlays {
+                if !ov.scale.is_finite() || ov.scale <= 0.0 {
+                    return Err(anyhow!("overlays[].scale must be a positive finite number"));
+                }
+            }
+            for resolved in self.resolve_shots() {
+                resolved.scene.validate_single_scene(
+                    &mut model_paths,
+                    &mut texture_paths,
+                    &resolved.shot_overlays,
+                )?;
             }
         }
 
@@ -1080,6 +1384,7 @@ impl SceneConfig {
             total_frames: settings.total_frames,
             object_count: self.objects.len(),
             camera_keyframe_count: self.camera_keyframes.len(),
+            shot_count: self.shots.len(),
             model_paths,
             texture_paths,
             audio_path: self.audio.clone(),

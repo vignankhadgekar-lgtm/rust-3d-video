@@ -65,6 +65,39 @@ impl VideoEncoder {
         })
     }
 
+    pub fn new_gif(width: u32, height: u32, fps: u32, output_path: &Path) -> Result<Self> {
+        let size_arg = format!("{width}x{height}");
+        let fps_arg = fps.to_string();
+
+        let mut child = Command::new("ffmpeg")
+            .arg("-y")
+            .args(["-f", "rawvideo"])
+            .args(["-pix_fmt", "rgba"])
+            .args(["-s", &size_arg])
+            .args(["-r", &fps_arg])
+            .args(["-i", "-"])
+            .args([
+                "-filter_complex",
+                "[0:v]split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle",
+            ])
+            .arg(output_path.as_os_str())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("Failed to spawn ffmpeg process for GIF encoding")?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .context("Failed to open ffmpeg stdin pipe for GIF")?;
+
+        Ok(Self {
+            child,
+            stdin: Some(BufWriter::new(stdin)),
+        })
+    }
+
     pub fn write_frame(&mut self, rgba: &[u8]) -> Result<()> {
         let stdin = self
             .stdin

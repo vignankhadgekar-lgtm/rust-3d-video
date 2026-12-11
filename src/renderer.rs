@@ -16,9 +16,10 @@ use crate::mesh::{
     unit_cube, unit_cylinder, unit_plane, unit_sphere, unit_sprite_quad, MeshData, TextureData,
     Vertex,
 };
+use crate::overlay::composite_overlays;
 use crate::scene::{
-    srgb_to_linear, CameraProjection, EnvironmentPreset, ObjectKind, RenderSettings, SceneConfig,
-    ShadingMode,
+    srgb_to_linear, CameraProjection, EasingCurve, EnvironmentPreset, ObjectKind, OverlayConfig,
+    RenderSettings, ResolvedShot, SceneConfig, ShadingMode, TransitionKind,
 };
 
 const SHADOW_MAP_SIZE: u32 = 2048;
@@ -80,12 +81,32 @@ struct RenderItem {
     unlit: bool,
 }
 
+struct ShotRenderState {
+    duration: f32,
+    transition: TransitionKind,
+    transition_duration: f32,
+    scene: SceneConfig,
+    shot_overlays: Vec<OverlayConfig>,
+    render_items: Vec<RenderItem>,
+    bg_linear: [f32; 3],
+    fog_density: f32,
+    env_mode: f32,
+    toon_params: [f32; 4],
+    toon_shadow: [f32; 4],
+    outline_params: [f32; 4],
+    outline_enabled: bool,
+    outline_width: f32,
+    post_uniforms: PostUniforms,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline_culled: wgpu::RenderPipeline,
+    shadow_pipeline_nocull: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
-    pipeline: wgpu::RenderPipeline,
+    pipeline_culled: wgpu::RenderPipeline,
+    pipeline_nocull: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     sprite_pipeline: wgpu::RenderPipeline,
     bloom_extract_pipeline: wgpu::RenderPipeline,
@@ -95,11 +116,11 @@ pub struct Renderer {
     fxaa_pipeline: wgpu::RenderPipeline,
     frame_uniform_buffer: wgpu::Buffer,
     post_uniform_buffer: wgpu::Buffer,
-    post_uniforms: PostUniforms,
     frame_bind_group: wgpu::BindGroup,
     shadow_bind_group: wgpu::BindGroup,
     shadow_texture_view: wgpu::TextureView,
-    render_items: Vec<RenderItem>,
+    shots: Vec<ShotRenderState>,
+    global_overlays: Vec<OverlayConfig>,
     hdr_texture_view: wgpu::TextureView,
     bloom_a_view: wgpu::TextureView,
     bloom_b_view: wgpu::TextureView,
@@ -118,15 +139,6 @@ pub struct Renderer {
     unpadded_bytes_per_row: u32,
     padded_bytes_per_row: u32,
     camera: Camera,
-    scene: SceneConfig,
-    bg_linear: [f32; 3],
-    fog_density: f32,
-    env_mode: f32,
-    toon_params: [f32; 4],
-    toon_shadow: [f32; 4],
-    outline_params: [f32; 4],
-    outline_enabled: bool,
-    outline_width: f32,
     light_view_proj: Mat4,
 }
 
@@ -187,6 +199,294 @@ fn compute_light_view_proj() -> Mat4 {
     let light_view = Mat4::look_at_rh(light_pos, Vec3::ZERO, Vec3::Y);
     let light_proj = Mat4::orthographic_rh(-5.5, 5.5, -5.5, 5.5, 0.5, 30.0);
     light_proj * light_view
+}
+
+fn build_shot_render_state(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    object_bind_group_layout: &wgpu::BindGroupLayout,
+    fallback_white_view: &wgpu::TextureView,
+    tex_sampler: &wgpu::Sampler,
+    width: u32,
+    height: u32,
+    bloom_width: u32,
+    bloom_height: u32,
+    aspect: f32,
+    resolved: ResolvedShot,
+) -> Result<ShotRenderState> {
+    let scene = resolved.scene;
+    let env_mode = match scene.environment {
+        EnvironmentPreset::DarkStudio => 0.0,
+        EnvironmentPreset::BrightStudio => 1.0,
+        EnvironmentPreset::Blueprint => 2.0,
+        EnvironmentPreset::AnimeSunset => 3.0,
+        EnvironmentPreset::CartoonPastel => 4.0,
+    };
+    let bg_linear = scene.background_color.map(srgb_to_linear).unwrap_or(match scene.environment {
+        EnvironmentPreset::DarkStudio => srgb_to_linear([0.06, 0.07, 0.10]),
+        EnvironmentPreset::BrightStudio => [0.68, 0.72, 0.78],
+        EnvironmentPreset::Blueprint => [0.022, 0.060, 0.150],
+        EnvironmentPreset::AnimeSunset => [0.18, 0.09, 0.18],
+        EnvironmentPreset::CartoonPastel => [0.78, 0.88, 0.92],
+    });
+    let fog_density = scene.fog_density.unwrap_or(match scene.environment {
+        EnvironmentPreset::DarkStudio => 0.055,
+        EnvironmentPreset::BrightStudio => 0.025,
+        EnvironmentPreset::Blueprint => 0.035,
+        EnvironmentPreset::AnimeSunset => 0.020,
+        EnvironmentPreset::CartoonPastel => 0.015,
+    });
+    let toon_cfg = scene.resolved_toon();
+    let toon_params = [
+        match scene.shading {
+            ShadingMode::Pbr => 0.0,
+            ShadingMode::Toon => 1.0,
+        },
+        toon_cfg.bands as f32,
+        toon_cfg.rim_strength,
+        toon_cfg.specular_threshold,
+    ];
+    let shadow_tint_lin = srgb_to_linear(toon_cfg.shadow_tint);
+    let toon_shadow = [
+        shadow_tint_lin[0],
+        shadow_tint_lin[1],
+        shadow_tint_lin[2],
+        if toon_cfg.halftone { 1.0 } else { 0.0 },
+    ];
+    let (outline_enabled, outline_width, outline_color_srgb) = scene.resolved_outline();
+    let outline_color_lin = srgb_to_linear(outline_color_srgb);
+    let outline_params = [
+        outline_color_lin[0],
+        outline_color_lin[1],
+        outline_color_lin[2],
+        outline_width,
+    ];
+    let cutaway_active = if scene.cutaway.is_some() { 1.0 } else { 0.0 };
+
+    let default_vignette = match scene.environment {
+        EnvironmentPreset::BrightStudio => 0.10,
+        EnvironmentPreset::AnimeSunset => 0.15,
+        EnvironmentPreset::CartoonPastel => 0.06,
+        EnvironmentPreset::DarkStudio | EnvironmentPreset::Blueprint => 0.25,
+    };
+    let (sl_color_lin, sl_density) = match scene.vfx.as_ref().and_then(|v| v.speed_lines.as_ref()) {
+        Some(sl) => (srgb_to_linear(sl.color), sl.density.max(8.0)),
+        None => ([1.0, 0.91, 0.75], 48.0),
+    };
+    let post_uniforms = PostUniforms {
+        texel_size: [1.0 / width as f32, 1.0 / height as f32],
+        bloom_texel_size: [1.0 / bloom_width as f32, 1.0 / bloom_height as f32],
+        bloom_threshold: scene.bloom_threshold.unwrap_or(1.0),
+        bloom_intensity: scene.bloom_intensity.unwrap_or(0.45),
+        vignette_strength: scene.vignette.unwrap_or(default_vignette),
+        time_sec: 0.0,
+        speed_lines_color: [sl_color_lin[0], sl_color_lin[1], sl_color_lin[2], 0.0],
+        speed_lines_params: [sl_density, aspect, 0.0, 0.0],
+    };
+
+    let mut render_items = Vec::new();
+    for (obj_idx, obj) in scene.objects.iter().enumerate() {
+        let obj_override_tex_view = match &obj.texture {
+            Some(tex_path) => {
+                let tex_data = load_png_texture_data(Path::new(tex_path))?;
+                Some(create_rgba8_srgb_texture_view(
+                    device,
+                    queue,
+                    &format!("obj-{obj_idx}-override-tex"),
+                    &tex_data,
+                ))
+            }
+            None => None,
+        };
+
+        let meshes: Vec<MeshData> = match obj.kind {
+            ObjectKind::Cube => vec![unit_cube()],
+            ObjectKind::Plane => vec![unit_plane()],
+            ObjectKind::Sphere => vec![unit_sphere(32, 48)],
+            ObjectKind::Cylinder => vec![unit_cylinder(48)],
+            ObjectKind::Sprite => vec![unit_sprite_quad()],
+            ObjectKind::Glb => {
+                let path_str = obj
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("Object {obj_idx} has kind 'glb' but no 'path'"))?;
+                load_gltf(Path::new(path_str), obj.auto_center)?
+            }
+            ObjectKind::Forma | ObjectKind::Sculta => {
+                let path_str = obj.path.as_deref().ok_or_else(|| {
+                    anyhow!(
+                        "Object {obj_idx} has kind '{}' but no 'path'",
+                        obj.kind.as_str()
+                    )
+                })?;
+                let glb_path = compile_forma_to_glb(Path::new(path_str))?;
+                load_gltf(&glb_path, obj.auto_center)?
+            }
+        };
+
+        for (sub_idx, mesh) in meshes.into_iter().enumerate() {
+            if mesh.indices.is_empty() || mesh.vertices.is_empty() {
+                continue;
+            }
+
+            let is_gltf = matches!(
+                obj.kind,
+                ObjectKind::Glb | ObjectKind::Forma | ObjectKind::Sculta
+            );
+            let gltf_has_defaults = (mesh.default_base_color[0] - 1.0).abs() < 1e-4
+                && (mesh.default_base_color[1] - 1.0).abs() < 1e-4
+                && (mesh.default_base_color[2] - 1.0).abs() < 1e-4
+                && (mesh.default_metallic - 1.0).abs() < 1e-4
+                && (mesh.default_roughness - 1.0).abs() < 1e-4
+                && mesh.default_emissive == [0.0, 0.0, 0.0];
+
+            let has_texture =
+                obj_override_tex_view.is_some() || mesh.base_color_texture.is_some();
+
+            let (base_color_linear, metallic, roughness, emissive) =
+                if is_gltf && !gltf_has_defaults {
+                    (
+                        mesh.default_base_color,
+                        mesh.default_metallic,
+                        mesh.default_roughness,
+                        mesh.default_emissive,
+                    )
+                } else {
+                    let default_color = if has_texture {
+                        [1.0, 1.0, 1.0]
+                    } else {
+                        mesh.default_base_color
+                    };
+                    (
+                        obj.color.map(srgb_to_linear).unwrap_or(default_color),
+                        obj.metallic.unwrap_or(mesh.default_metallic),
+                        obj.roughness.unwrap_or(mesh.default_roughness),
+                        obj.emissive.unwrap_or(mesh.default_emissive),
+                    )
+                };
+
+            let mesh_tex_view = if obj_override_tex_view.is_none() {
+                mesh.base_color_texture.as_ref().map(|tex_data| {
+                    create_rgba8_srgb_texture_view(
+                        device,
+                        queue,
+                        &format!("obj-{obj_idx}-sub-{sub_idx}-tex"),
+                        tex_data,
+                    )
+                })
+            } else {
+                None
+            };
+            let bound_tex_view = obj_override_tex_view
+                .as_ref()
+                .or(mesh_tex_view.as_ref())
+                .unwrap_or(fallback_white_view);
+
+            let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-vb")),
+                contents: bytemuck::cast_slice(&mesh.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let is_sprite = obj.kind == ObjectKind::Sprite;
+            let outline_vertex_buffer = if outline_enabled && outline_width > 0.0 && !is_sprite {
+                let outline_verts = compute_smooth_outline_vertices(&mesh.vertices);
+                Some(device.create_buffer_init(
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-outline-vb")),
+                        contents: bytemuck::cast_slice(&outline_verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    },
+                ))
+            } else {
+                None
+            };
+            let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-ib")),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+
+            let initial_obj_uniforms = ObjectUniforms {
+                model: Mat4::IDENTITY.to_cols_array_2d(),
+                normal_mat: Mat4::IDENTITY.to_cols_array_2d(),
+                base_color: [
+                    base_color_linear[0],
+                    base_color_linear[1],
+                    base_color_linear[2],
+                    1.0,
+                ],
+                material: [
+                    metallic,
+                    roughness,
+                    if cutaway_active > 0.5 && obj.cutaway {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    if is_sprite && obj.unlit { 1.0 } else { 0.0 },
+                ],
+                emissive: [emissive[0], emissive[1], emissive[2], 1.0],
+            };
+            let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-ub")),
+                contents: bytemuck::bytes_of(&initial_obj_uniforms),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-bg")),
+                layout: object_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(bound_tex_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(tex_sampler),
+                    },
+                ],
+            });
+
+            render_items.push(RenderItem {
+                vertex_buffer,
+                outline_vertex_buffer,
+                index_buffer,
+                num_indices: mesh.indices.len() as u32,
+                uniform_buffer,
+                bind_group,
+                object_index: obj_idx,
+                base_color_linear,
+                metallic,
+                roughness,
+                emissive,
+                cutaway_enabled: obj.cutaway,
+                is_sprite,
+                unlit: obj.unlit,
+            });
+        }
+    }
+
+    Ok(ShotRenderState {
+        duration: resolved.duration,
+        transition: resolved.transition,
+        transition_duration: resolved.transition_duration,
+        scene,
+        shot_overlays: resolved.shot_overlays,
+        render_items,
+        bg_linear,
+        fog_density,
+        env_mode,
+        toon_params,
+        toon_shadow,
+        outline_params,
+        outline_enabled,
+        outline_width,
+        post_uniforms,
+    })
 }
 
 /// Computes position-welded smooth normals on a copy of `vertices` so inverted-hull
@@ -309,95 +609,24 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/pbr.wgsl").into()),
         });
 
-        let mut camera = Camera::new(width, height);
-        camera.projection = scene.resolved_projection();
-        camera.ortho_height = scene.resolved_base_ortho_height();
-        let env_mode = match scene.environment {
-            EnvironmentPreset::DarkStudio => 0.0,
-            EnvironmentPreset::BrightStudio => 1.0,
-            EnvironmentPreset::Blueprint => 2.0,
-            EnvironmentPreset::AnimeSunset => 3.0,
-            EnvironmentPreset::CartoonPastel => 4.0,
-        };
-        let bg_linear = scene.background_color.map(srgb_to_linear).unwrap_or(match scene.environment {
-            EnvironmentPreset::DarkStudio => srgb_to_linear([0.06, 0.07, 0.10]),
-            EnvironmentPreset::BrightStudio => [0.68, 0.72, 0.78],
-            EnvironmentPreset::Blueprint => [0.022, 0.060, 0.150],
-            EnvironmentPreset::AnimeSunset => [0.18, 0.09, 0.18],
-            EnvironmentPreset::CartoonPastel => [0.78, 0.88, 0.92],
-        });
-        let fog_density = scene.fog_density.unwrap_or(match scene.environment {
-            EnvironmentPreset::DarkStudio => 0.055,
-            EnvironmentPreset::BrightStudio => 0.025,
-            EnvironmentPreset::Blueprint => 0.035,
-            EnvironmentPreset::AnimeSunset => 0.020,
-            EnvironmentPreset::CartoonPastel => 0.015,
-        });
-        let toon_cfg = scene.resolved_toon();
-        let toon_params = [
-            match scene.shading {
-                ShadingMode::Pbr => 0.0,
-                ShadingMode::Toon => 1.0,
-            },
-            toon_cfg.bands as f32,
-            toon_cfg.rim_strength,
-            toon_cfg.specular_threshold,
-        ];
-        let shadow_tint_lin = srgb_to_linear(toon_cfg.shadow_tint);
-        let toon_shadow = [
-            shadow_tint_lin[0],
-            shadow_tint_lin[1],
-            shadow_tint_lin[2],
-            if toon_cfg.halftone { 1.0 } else { 0.0 },
-        ];
-        let (outline_enabled, outline_width, outline_color_srgb) = scene.resolved_outline();
-        let outline_color_lin = srgb_to_linear(outline_color_srgb);
-        let outline_params = [
-            outline_color_lin[0],
-            outline_color_lin[1],
-            outline_color_lin[2],
-            outline_width,
-        ];
+        let camera = Camera::new(width, height);
         let light_view_proj = compute_light_view_proj();
         let view_proj = camera.view_proj();
         let inv_view_proj = view_proj.inverse();
-
-        let (cutaway_active, cutaway_plane, cutaway_params) = match &scene.cutaway {
-            Some(c) => {
-                let n = c.normalized_normal();
-                let off = c.sample_offset(0.0);
-                let rim = srgb_to_linear(c.rim_color);
-                (
-                    1.0,
-                    [n.x, n.y, n.z, off],
-                    [rim[0], rim[1], rim[2], c.rim_width.max(0.0)],
-                )
-            }
-            None => (0.0, [1.0, 0.0, 0.0, 0.0], [1.0, 0.1, 0.01, 0.03]),
-        };
 
         let initial_frame_uniforms = FrameUniforms {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
             camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 1.0],
-            fog_color: [bg_linear[0], bg_linear[1], bg_linear[2], fog_density],
-            cutaway_plane,
-            cutaway_params,
-            env_params: [env_mode, cutaway_active, width as f32, height as f32],
-            toon_params,
-            toon_shadow,
-            outline_params,
-            proj_params: [
-                if camera.projection == CameraProjection::Orthographic {
-                    1.0
-                } else {
-                    0.0
-                },
-                camera.ortho_height,
-                camera.aspect,
-                0.0,
-            ],
+            fog_color: [0.0, 0.0, 0.0, 0.0],
+            cutaway_plane: [1.0, 0.0, 0.0, 0.0],
+            cutaway_params: [1.0, 0.1, 0.01, 0.03],
+            env_params: [0.0, 0.0, width as f32, height as f32],
+            toon_params: [0.0, 3.0, 0.75, 0.85],
+            toon_shadow: [0.04, 0.047, 0.147, 0.0],
+            outline_params: [0.005, 0.004, 0.009, 0.025],
+            proj_params: [0.0, 6.0, camera.aspect, 0.0],
         };
 
         let frame_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -564,12 +793,6 @@ impl Renderer {
             ],
         });
 
-        let mesh_cull_mode = if scene.cutaway.is_some() {
-            None
-        } else {
-            Some(wgpu::Face::Back)
-        };
-
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow-pipeline-layout"),
@@ -577,45 +800,50 @@ impl Renderer {
                 push_constant_ranges: &[],
             });
 
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow-render-pipeline"),
-            layout: Some(&shadow_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_shadow"),
-                buffers: &[Vertex::desc()],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_shadow"),
-                targets: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: mesh_cull_mode,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
+        let create_shadow_pipeline = |label: &str, cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shadow_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_shadow"),
+                    buffers: &[Vertex::desc()],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_shadow"),
+                    targets: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let shadow_pipeline_culled =
+            create_shadow_pipeline("shadow-render-pipeline-culled", Some(wgpu::Face::Back));
+        let shadow_pipeline_nocull = create_shadow_pipeline("shadow-render-pipeline-nocull", None);
 
         let sky_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -674,45 +902,50 @@ impl Renderer {
             push_constant_ranges: &[],
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("pbr-render-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Vertex::desc()],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: hdr_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: mesh_cull_mode,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let create_mesh_pipeline = |label: &str, cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Vertex::desc()],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: hdr_format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let pipeline_culled =
+            create_mesh_pipeline("pbr-render-pipeline-culled", Some(wgpu::Face::Back));
+        let pipeline_nocull = create_mesh_pipeline("pbr-render-pipeline-nocull", None);
 
         let outline_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -801,192 +1034,6 @@ impl Renderer {
             cache: None,
         });
 
-        let mut render_items = Vec::new();
-        for (obj_idx, obj) in scene.objects.iter().enumerate() {
-            let obj_override_tex_view = match &obj.texture {
-                Some(tex_path) => {
-                    let tex_data = load_png_texture_data(Path::new(tex_path))?;
-                    Some(create_rgba8_srgb_texture_view(
-                        &device,
-                        &queue,
-                        &format!("obj-{obj_idx}-override-tex"),
-                        &tex_data,
-                    ))
-                }
-                None => None,
-            };
-
-            let meshes: Vec<MeshData> = match obj.kind {
-                ObjectKind::Cube => vec![unit_cube()],
-                ObjectKind::Plane => vec![unit_plane()],
-                ObjectKind::Sphere => vec![unit_sphere(32, 48)],
-                ObjectKind::Cylinder => vec![unit_cylinder(48)],
-                ObjectKind::Sprite => vec![unit_sprite_quad()],
-                ObjectKind::Glb => {
-                    let path_str = obj
-                        .path
-                        .as_deref()
-                        .ok_or_else(|| anyhow!("Object {obj_idx} has kind 'glb' but no 'path'"))?;
-                    load_gltf(Path::new(path_str), obj.auto_center)?
-                }
-                ObjectKind::Forma | ObjectKind::Sculta => {
-                    let path_str = obj.path.as_deref().ok_or_else(|| {
-                        anyhow!(
-                            "Object {obj_idx} has kind '{}' but no 'path'",
-                            obj.kind.as_str()
-                        )
-                    })?;
-                    let glb_path = compile_forma_to_glb(Path::new(path_str))?;
-                    load_gltf(&glb_path, obj.auto_center)?
-                }
-            };
-
-            for (sub_idx, mesh) in meshes.into_iter().enumerate() {
-                if mesh.indices.is_empty() || mesh.vertices.is_empty() {
-                    continue;
-                }
-
-                let is_gltf = matches!(
-                    obj.kind,
-                    ObjectKind::Glb | ObjectKind::Forma | ObjectKind::Sculta
-                );
-                let gltf_has_defaults = (mesh.default_base_color[0] - 1.0).abs() < 1e-4
-                    && (mesh.default_base_color[1] - 1.0).abs() < 1e-4
-                    && (mesh.default_base_color[2] - 1.0).abs() < 1e-4
-                    && (mesh.default_metallic - 1.0).abs() < 1e-4
-                    && (mesh.default_roughness - 1.0).abs() < 1e-4
-                    && mesh.default_emissive == [0.0, 0.0, 0.0];
-
-                let has_texture =
-                    obj_override_tex_view.is_some() || mesh.base_color_texture.is_some();
-
-                let (base_color_linear, metallic, roughness, emissive) =
-                    if is_gltf && !gltf_has_defaults {
-                        (
-                            mesh.default_base_color,
-                            mesh.default_metallic,
-                            mesh.default_roughness,
-                            mesh.default_emissive,
-                        )
-                    } else {
-                        let default_color = if has_texture {
-                            [1.0, 1.0, 1.0]
-                        } else {
-                            mesh.default_base_color
-                        };
-                        (
-                            obj.color.map(srgb_to_linear).unwrap_or(default_color),
-                            obj.metallic.unwrap_or(mesh.default_metallic),
-                            obj.roughness.unwrap_or(mesh.default_roughness),
-                            obj.emissive.unwrap_or(mesh.default_emissive),
-                        )
-                    };
-
-                let mesh_tex_view = if obj_override_tex_view.is_none() {
-                    mesh.base_color_texture.as_ref().map(|tex_data| {
-                        create_rgba8_srgb_texture_view(
-                            &device,
-                            &queue,
-                            &format!("obj-{obj_idx}-sub-{sub_idx}-tex"),
-                            tex_data,
-                        )
-                    })
-                } else {
-                    None
-                };
-                let bound_tex_view = obj_override_tex_view
-                    .as_ref()
-                    .or(mesh_tex_view.as_ref())
-                    .unwrap_or(&fallback_white_view);
-
-                let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-vb")),
-                    contents: bytemuck::cast_slice(&mesh.vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                let is_sprite = obj.kind == ObjectKind::Sprite;
-                let outline_vertex_buffer = if outline_enabled && outline_width > 0.0 && !is_sprite {
-                    let outline_verts = compute_smooth_outline_vertices(&mesh.vertices);
-                    Some(
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-outline-vb")),
-                            contents: bytemuck::cast_slice(&outline_verts),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        }),
-                    )
-                } else {
-                    None
-                };
-                let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-ib")),
-                    contents: bytemuck::cast_slice(&mesh.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-
-                let initial_obj_uniforms = ObjectUniforms {
-                    model: Mat4::IDENTITY.to_cols_array_2d(),
-                    normal_mat: Mat4::IDENTITY.to_cols_array_2d(),
-                    base_color: [
-                        base_color_linear[0],
-                        base_color_linear[1],
-                        base_color_linear[2],
-                        1.0,
-                    ],
-                    material: [
-                        metallic,
-                        roughness,
-                        if cutaway_active > 0.5 && obj.cutaway {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        if is_sprite && obj.unlit { 1.0 } else { 0.0 },
-                    ],
-                    emissive: [emissive[0], emissive[1], emissive[2], 1.0],
-                };
-                let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-ub")),
-                    contents: bytemuck::bytes_of(&initial_obj_uniforms),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                });
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-bg")),
-                    layout: &object_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: uniform_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(bound_tex_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&tex_sampler),
-                        },
-                    ],
-                });
-
-                render_items.push(RenderItem {
-                    vertex_buffer,
-                    outline_vertex_buffer,
-                    index_buffer,
-                    num_indices: mesh.indices.len() as u32,
-                    uniform_buffer,
-                    bind_group,
-                    object_index: obj_idx,
-                    base_color_linear,
-                    metallic,
-                    roughness,
-                    emissive,
-                    cutaway_enabled: obj.cutaway,
-                    is_sprite,
-                    unlit: obj.unlit,
-                });
-            }
-        }
-
         let texture_size = wgpu::Extent3d {
             width,
             height,
@@ -999,6 +1046,29 @@ impl Renderer {
             height: bloom_height,
             depth_or_array_layers: 1,
         };
+
+        let global_overlays = if scene.shots.is_empty() {
+            Vec::new()
+        } else {
+            scene.overlays.clone()
+        };
+        let resolved_shots = scene.resolve_shots();
+        let mut shots = Vec::with_capacity(resolved_shots.len());
+        for resolved in resolved_shots {
+            shots.push(build_shot_render_state(
+                &device,
+                &queue,
+                &object_bind_group_layout,
+                &fallback_white_view,
+                &tex_sampler,
+                width,
+                height,
+                bloom_width,
+                bloom_height,
+                camera.aspect,
+                resolved,
+            )?);
+        }
 
         let create_2d_tex = |label: &str, size: wgpu::Extent3d, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -1063,29 +1133,22 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/post.wgsl").into()),
         });
 
-        let default_vignette = match scene.environment {
-            EnvironmentPreset::BrightStudio => 0.10,
-            EnvironmentPreset::AnimeSunset => 0.15,
-            EnvironmentPreset::CartoonPastel => 0.06,
-            EnvironmentPreset::DarkStudio | EnvironmentPreset::Blueprint => 0.25,
-        };
-        let (sl_color_lin, sl_density) = match scene.vfx.as_ref().and_then(|v| v.speed_lines.as_ref()) {
-            Some(sl) => (srgb_to_linear(sl.color), sl.density.max(8.0)),
-            None => ([1.0, 0.91, 0.75], 48.0),
-        };
-        let post_uniforms = PostUniforms {
-            texel_size: [1.0 / width as f32, 1.0 / height as f32],
-            bloom_texel_size: [1.0 / bloom_width as f32, 1.0 / bloom_height as f32],
-            bloom_threshold: scene.bloom_threshold.unwrap_or(1.0),
-            bloom_intensity: scene.bloom_intensity.unwrap_or(0.45),
-            vignette_strength: scene.vignette.unwrap_or(default_vignette),
-            time_sec: 0.0,
-            speed_lines_color: [sl_color_lin[0], sl_color_lin[1], sl_color_lin[2], 0.0],
-            speed_lines_params: [sl_density, camera.aspect, 0.0, 0.0],
-        };
+        let initial_post_uniforms = shots
+            .first()
+            .map(|s| s.post_uniforms)
+            .unwrap_or(PostUniforms {
+                texel_size: [1.0 / width as f32, 1.0 / height as f32],
+                bloom_texel_size: [1.0 / bloom_width as f32, 1.0 / bloom_height as f32],
+                bloom_threshold: 1.0,
+                bloom_intensity: 0.45,
+                vignette_strength: 0.25,
+                time_sec: 0.0,
+                speed_lines_color: [1.0, 0.91, 0.75, 0.0],
+                speed_lines_params: [48.0, camera.aspect, 0.0, 0.0],
+            });
         let post_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("post-uniform-buffer"),
-            contents: bytemuck::bytes_of(&post_uniforms),
+            contents: bytemuck::bytes_of(&initial_post_uniforms),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
@@ -1245,9 +1308,11 @@ impl Renderer {
         Ok(Self {
             device,
             queue,
-            shadow_pipeline,
+            shadow_pipeline_culled,
+            shadow_pipeline_nocull,
             sky_pipeline,
-            pipeline,
+            pipeline_culled,
+            pipeline_nocull,
             outline_pipeline,
             sprite_pipeline,
             bloom_extract_pipeline,
@@ -1257,11 +1322,11 @@ impl Renderer {
             fxaa_pipeline,
             frame_uniform_buffer,
             post_uniform_buffer,
-            post_uniforms,
             frame_bind_group,
             shadow_bind_group,
             shadow_texture_view,
-            render_items,
+            shots,
+            global_overlays,
             hdr_texture_view,
             bloom_a_view,
             bloom_b_view,
@@ -1280,32 +1345,24 @@ impl Renderer {
             unpadded_bytes_per_row,
             padded_bytes_per_row,
             camera,
-            scene,
-            bg_linear,
-            fog_density,
-            env_mode,
-            toon_params,
-            toon_shadow,
-            outline_params,
-            outline_enabled,
-            outline_width,
             light_view_proj,
         })
     }
 
-    /// Renders a single frame at `time_sec` and returns tightly packed RGBA8 bytes (`width * height * 4`).
-    pub fn render_frame(&mut self, time_sec: f32) -> Result<Vec<u8>> {
-        let (cam_pos, cam_target, fov_deg, ortho_height) = self.scene.sample_camera(time_sec);
+    fn render_shot_frame(&mut self, shot_idx: usize, time_sec: f32) -> Result<Vec<u8>> {
+        let shot = &self.shots[shot_idx];
+        let (cam_pos, cam_target, fov_deg, ortho_height) = shot.scene.sample_camera(time_sec);
         self.camera.eye = cam_pos;
         self.camera.target = cam_target;
         self.camera.fov_y_radians = fov_deg.to_radians();
+        self.camera.projection = shot.scene.resolved_projection();
         self.camera.ortho_height = ortho_height;
         let is_ortho = self.camera.projection == CameraProjection::Orthographic;
         let cam_forward = (cam_target - cam_pos).normalize_or(Vec3::NEG_Z);
 
         let view_proj = self.camera.view_proj();
         let inv_view_proj = view_proj.inverse();
-        let (cutaway_active, cutaway_plane, cutaway_params) = match &self.scene.cutaway {
+        let (cutaway_active, cutaway_plane, cutaway_params) = match &shot.scene.cutaway {
             Some(c) => {
                 let n = c.normalized_normal();
                 let off = c.sample_offset(time_sec);
@@ -1325,22 +1382,22 @@ impl Renderer {
             light_view_proj: self.light_view_proj.to_cols_array_2d(),
             camera_pos: [self.camera.eye.x, self.camera.eye.y, self.camera.eye.z, 1.0],
             fog_color: [
-                self.bg_linear[0],
-                self.bg_linear[1],
-                self.bg_linear[2],
-                self.fog_density,
+                shot.bg_linear[0],
+                shot.bg_linear[1],
+                shot.bg_linear[2],
+                shot.fog_density,
             ],
             cutaway_plane,
             cutaway_params,
             env_params: [
-                self.env_mode,
+                shot.env_mode,
                 cutaway_active,
                 self.width as f32,
                 self.height as f32,
             ],
-            toon_params: self.toon_params,
-            toon_shadow: self.toon_shadow,
-            outline_params: self.outline_params,
+            toon_params: shot.toon_params,
+            toon_shadow: shot.toon_shadow,
+            outline_params: shot.outline_params,
             proj_params: [
                 if is_ortho { 1.0 } else { 0.0 },
                 ortho_height,
@@ -1354,9 +1411,9 @@ impl Renderer {
             bytemuck::bytes_of(&frame_uniforms),
         );
 
-        let mut post_uniforms = self.post_uniforms;
+        let mut post_uniforms = shot.post_uniforms;
         post_uniforms.time_sec = time_sec;
-        if let Some(vfx) = &self.scene.vfx {
+        if let Some(vfx) = &shot.scene.vfx {
             if let Some(sl) = &vfx.speed_lines {
                 post_uniforms.speed_lines_color[3] = sl.sample_intensity(time_sec);
             } else {
@@ -1373,10 +1430,10 @@ impl Renderer {
         );
 
         let mut sprite_draw_order: Vec<(usize, f32)> = Vec::new();
-        for (idx, item) in self.render_items.iter().enumerate() {
-            let model = self.scene.objects[item.object_index].model_matrix_for_camera(
+        for (idx, item) in shot.render_items.iter().enumerate() {
+            let model = shot.scene.objects[item.object_index].model_matrix_for_camera(
                 time_sec,
-                self.scene.step_fps,
+                shot.scene.step_fps,
                 cam_pos,
                 cam_target,
                 is_ortho,
@@ -1417,6 +1474,17 @@ impl Renderer {
         }
         sprite_draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
 
+        let shadow_pipeline = if shot.scene.cutaway.is_some() {
+            &self.shadow_pipeline_nocull
+        } else {
+            &self.shadow_pipeline_culled
+        };
+        let main_pipeline = if shot.scene.cutaway.is_some() {
+            &self.pipeline_nocull
+        } else {
+            &self.pipeline_culled
+        };
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1439,9 +1507,9 @@ impl Renderer {
                 occlusion_query_set: None,
             });
 
-            shadow_pass.set_pipeline(&self.shadow_pipeline);
+            shadow_pass.set_pipeline(shadow_pipeline);
             shadow_pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            for item in &self.render_items {
+            for item in &shot.render_items {
                 if item.is_sprite {
                     continue;
                 }
@@ -1460,9 +1528,9 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: self.bg_linear[0] as f64,
-                            g: self.bg_linear[1] as f64,
-                            b: self.bg_linear[2] as f64,
+                            r: shot.bg_linear[0] as f64,
+                            g: shot.bg_linear[1] as f64,
+                            b: shot.bg_linear[2] as f64,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -1480,16 +1548,16 @@ impl Renderer {
                 occlusion_query_set: None,
             });
 
-            if self.scene.environment != EnvironmentPreset::DarkStudio {
+            if shot.scene.environment != EnvironmentPreset::DarkStudio {
                 render_pass.set_pipeline(&self.sky_pipeline);
                 render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 render_pass.draw(0..3, 0..1);
             }
 
-            render_pass.set_pipeline(&self.pipeline);
+            render_pass.set_pipeline(main_pipeline);
             render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
             render_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
-            for item in &self.render_items {
+            for item in &shot.render_items {
                 if item.is_sprite {
                     continue;
                 }
@@ -1499,10 +1567,10 @@ impl Renderer {
                 render_pass.draw_indexed(0..item.num_indices, 0, 0..1);
             }
 
-            if self.outline_enabled && self.outline_width > 0.0 {
+            if shot.outline_enabled && shot.outline_width > 0.0 {
                 render_pass.set_pipeline(&self.outline_pipeline);
                 render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                for item in &self.render_items {
+                for item in &shot.render_items {
                     if item.is_sprite {
                         continue;
                     }
@@ -1523,7 +1591,7 @@ impl Renderer {
                 render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 render_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
                 for (item_idx, _) in sprite_draw_order {
-                    let item = &self.render_items[item_idx];
+                    let item = &shot.render_items[item_idx];
                     render_pass.set_bind_group(1, &item.bind_group, &[]);
                     render_pass.set_vertex_buffer(0, item.vertex_buffer.slice(..));
                     render_pass.set_index_buffer(
@@ -1645,7 +1713,146 @@ impl Renderer {
         drop(mapped);
         self.readback_buffer.unmap();
 
+        composite_overlays(
+            &mut pixels,
+            self.width,
+            self.height,
+            time_sec,
+            &shot.shot_overlays,
+        );
+
         Ok(pixels)
+    }
+
+    /// Renders a single frame at `time_sec` (handling multi-shot timelines, transitions, and overlays)
+    /// and returns tightly packed RGBA8 bytes (`width * height * 4`).
+    pub fn render_frame(&mut self, time_sec: f32) -> Result<Vec<u8>> {
+        if self.shots.is_empty() {
+            return Err(anyhow!("Scene contains no renderable shots"));
+        }
+
+        let mut shot_idx = self.shots.len() - 1;
+        let mut shot_start = 0.0f32;
+        for (idx, s) in self.shots.iter().enumerate() {
+            let end = shot_start + s.duration;
+            if time_sec < end || idx + 1 == self.shots.len() {
+                shot_idx = idx;
+                break;
+            }
+            shot_start = end;
+        }
+
+        let shot_dur = self.shots[shot_idx].duration;
+        let local_t = (time_sec - shot_start).clamp(0.0, shot_dur);
+        let outgoing_trans = self.shots[shot_idx].transition;
+        let outgoing_td = self.shots[shot_idx].transition_duration;
+
+        let mut rgba = self.render_shot_frame(shot_idx, local_t)?;
+
+        // Outgoing transition into next shot
+        if shot_idx + 1 < self.shots.len() {
+            let next_dur = self.shots[shot_idx + 1].duration;
+            let td = outgoing_td.min(shot_dur * 0.8).min(next_dur * 0.8);
+            if td > 1e-4 {
+                match outgoing_trans {
+                    TransitionKind::Cut => {}
+                    TransitionKind::FadeBlack | TransitionKind::FlashWhite => {
+                        let half_td = td * 0.5;
+                        if local_t >= shot_dur - half_td {
+                            let alpha = ((local_t - (shot_dur - half_td)) / half_td).clamp(0.0, 1.0);
+                            let target = if outgoing_trans == TransitionKind::FadeBlack {
+                                0.0f32
+                            } else {
+                                255.0f32
+                            };
+                            blend_uniform_color(&mut rgba, target, alpha);
+                        }
+                    }
+                    TransitionKind::WipeLeft => {
+                        if local_t >= shot_dur - td {
+                            let u = ((local_t - (shot_dur - td)) / td).clamp(0.0, 1.0);
+                            let eased = EasingCurve::EaseInOutCubic.apply(u);
+                            let next_rgba = self.render_shot_frame(shot_idx + 1, 0.0)?;
+                            apply_wipe_left(&mut rgba, &next_rgba, self.width, self.height, eased);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Incoming half of fade_black / flash_white from previous shot
+        if shot_idx > 0 {
+            let prev_trans = self.shots[shot_idx - 1].transition;
+            if matches!(
+                prev_trans,
+                TransitionKind::FadeBlack | TransitionKind::FlashWhite
+            ) {
+                let prev_dur = self.shots[shot_idx - 1].duration;
+                let td = self.shots[shot_idx - 1]
+                    .transition_duration
+                    .min(prev_dur * 0.8)
+                    .min(shot_dur * 0.8);
+                let half_td = td * 0.5;
+                if half_td > 1e-4 && local_t < half_td {
+                    let alpha = (1.0 - local_t / half_td).clamp(0.0, 1.0);
+                    let target = if prev_trans == TransitionKind::FadeBlack {
+                        0.0f32
+                    } else {
+                        255.0f32
+                    };
+                    blend_uniform_color(&mut rgba, target, alpha);
+                }
+            }
+        }
+
+        composite_overlays(
+            &mut rgba,
+            self.width,
+            self.height,
+            time_sec,
+            &self.global_overlays,
+        );
+
+        Ok(rgba)
+    }
+}
+
+fn blend_uniform_color(rgba: &mut [u8], target: f32, alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    let add = target * a;
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = (px[0] as f32 * inv + add).round() as u8;
+        px[1] = (px[1] as f32 * inv + add).round() as u8;
+        px[2] = (px[2] as f32 * inv + add).round() as u8;
+    }
+}
+
+fn apply_wipe_left(
+    dst: &mut [u8],
+    next: &[u8],
+    width: u32,
+    height: u32,
+    progress: f32,
+) {
+    let w = width as usize;
+    let split_x = ((1.0 - progress.clamp(0.0, 1.0)) * width as f32).round() as i32;
+    let bar_half = 2i32;
+
+    for y in 0..height as usize {
+        let row_off = y * w * 4;
+        for x in 0..w {
+            let xi = x as i32;
+            let idx = row_off + x * 4;
+            if (xi - split_x).abs() <= bar_half {
+                dst[idx] = 15;
+                dst[idx + 1] = 13;
+                dst[idx + 2] = 23;
+                dst[idx + 3] = 255;
+            } else if xi > split_x {
+                dst[idx..idx + 4].copy_from_slice(&next[idx..idx + 4]);
+            }
+        }
     }
 }
 
@@ -1693,6 +1900,26 @@ pub fn render_video_file(
         out_path,
         settings.audio_path.as_deref(),
     )?;
+
+    for frame_idx in 0..settings.total_frames {
+        let time_sec = frame_idx as f32 / settings.fps as f32;
+        let rgba = renderer.render_frame(time_sec)?;
+        encoder.write_frame(&rgba)?;
+    }
+
+    encoder.finish()?;
+    Ok(())
+}
+
+/// Renders all frames of `scene` to an animated GIF at `out_path` via `ffmpeg` palettegen/paletteuse.
+pub fn render_gif_file(
+    scene: SceneConfig,
+    settings: &RenderSettings,
+    out_path: &Path,
+) -> Result<()> {
+    ensure_parent_dir(out_path)?;
+    let mut renderer = Renderer::new(settings.width, settings.height, scene)?;
+    let mut encoder = VideoEncoder::new_gif(settings.width, settings.height, settings.fps, out_path)?;
 
     for frame_idx in 0..settings.total_frames {
         let time_sec = frame_idx as f32 / settings.fps as f32;

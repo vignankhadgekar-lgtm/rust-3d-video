@@ -16,7 +16,9 @@ Use this skill when creating, modifying, validating, or rendering 3D scenes and 
    - Run `cargo check` before full builds after code changes.
 
 2. **Author or Edit a Scene (`scenes/<name>.json`)**:
-   - Top-level fields: `preset` (`"16:9"` or `"9:16"`), `environment` (`"dark_studio"`, `"bright_studio"`, `"blueprint"`, `"anime_sunset"`, or `"cartoon_pastel"`), `shading` (`"pbr"` default or `"toon"`), `projection` (`"perspective"` default or `"orthographic"`), `ortho_height` (default `6.0`), `step_fps`, `toon`, `outline`, `vfx`, `width`, `height`, `fps`, `duration`, `audio`, `bloom_threshold`, `bloom_intensity`, `vignette`, `fog_density`, `background_color`, `cutaway`, `objects`, `camera_keyframes`.
+   - Top-level fields: `preset` (`"16:9"` or `"9:16"`), `environment` (`"dark_studio"`, `"bright_studio"`, `"blueprint"`, `"anime_sunset"`, or `"cartoon_pastel"`), `shading` (`"pbr"` default or `"toon"`), `projection` (`"perspective"` default or `"orthographic"`), `ortho_height` (default `6.0`), `step_fps`, `toon`, `outline`, `vfx`, `overlays`, `shots`, `width`, `height`, `fps`, `duration`, `audio`, `bloom_threshold`, `bloom_intensity`, `vignette`, `fog_density`, `background_color`, `cutaway`, `objects`, `camera_keyframes`.
+   - Multi-shot timelines (`shots`): array of `{ duration, transition ("cut" | "fade_black" | "flash_white" | "wipe_left"), transition_duration (default 0.25), environment?, shading?, camera?, camera_keyframes?, vfx?, cutaway?, objects?, overlays? }`.
+   - 2D Cartoon Overlays (`overlays`, global or per-shot): `{ kind ("caption" | "speech_bubble"), text, start, end?, position ([x, y] in 0..1), scale (default 1.0), color?, bg_color?, outline_color?, pop_in (default true) }`. Rendered via pure-Rust SDF glyphs (`src/overlay.rs`) after post-processing.
    - Cartoon easing & squash-and-stretch: `keyframes` and `camera_keyframes` accept `"easing"` (`"ease_in_out_cubic"` default, `"linear"`, `"ease_out_back"`, `"ease_out_elastic"`, `"ease_out_bounce"`, `"step"`) and non-uniform 3-axis `scale: [sx, sy, sz]`.
    - "Animate on twos" (`step_fps`): optional `step_fps` (e.g. `12.0`) globally or per object quantizes object transforms to `floor(t * step_fps) / step_fps` while the camera stays smooth at full `fps`.
    - Anime Action VFX (`vfx`): `speed_lines` (`intensity` or `intensity_keyframes`, `color`, `density`), `impact_frames` (`[{ "time", "duration", "mode": "flash" | "high_contrast" | "invert" }]`), and `camera_shake` (`[{ "time", "duration", "amplitude" }]`).
@@ -87,9 +89,10 @@ Use this skill when creating, modifying, validating, or rendering 3D scenes and 
 - `validate_scene(scene_path)` — Parses `scene.json` and checks that all referenced model/audio paths exist.
 - `render_preview(scene_path, out_path, frame?)` — Renders a single PNG preview frame (defaults to `0`).
 - `render_video(scene_path, out_path)` — Renders the full MP4 video.
+- `render_gif(scene_path, out_path, fps?, width?)` — Renders a compact animated GIF using `ffmpeg` `palettegen`/`paletteuse`.
 
 ## Conventions
 
 - Right-handed, Y-up, -Z forward coordinate system.
 - `.sculta` / `.forma` assets are compiled externally via `eval --strict --scene --out <cache>.glb` and cached under `target/forma_cache/`.
-- Never commit `/target/`, `*.mp4`, `*.wav`, or `*.png` (except `docs/preview_final.png`, `docs/preview_cutaway.png`, `docs/preview_anime.png`, `docs/preview_25d.png`, `docs/preview_action.png`, and `assets/sprites/*.png`).
+- Never commit `/target/`, `*.mp4`, `*.wav`, or `*.png` (except `docs/preview_final.png`, `docs/preview_cutaway.png`, `docs/preview_anime.png`, `docs/preview_25d.png`, `docs/preview_action.png`, `docs/preview_short.png`, and `assets/sprites/*.png`).

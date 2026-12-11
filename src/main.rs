@@ -4,6 +4,7 @@ mod forma;
 mod gltf_loader;
 mod mcp;
 mod mesh;
+mod overlay;
 mod renderer;
 mod scene;
 
