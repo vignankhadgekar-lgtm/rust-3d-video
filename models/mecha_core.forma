@@ -1,0 +1,126 @@
+# Anime Mecha Sky-Turbine / Thruster Pod (Forma-Pipe, Z-up, meters)
+# Multi-material: pearl_armor, gunmetal_frame, crimson_fins, cyan_core (emissive), amber_sensors (emissive)
+
+# --- 1. Pearl-White Mecha Armor Shell ---
+_shroud_main = pipe(0.86, 0.58, 0.44, segs=12)
+  | bevel(top_rim, 0.035, segs=1)
+  | bevel(bottom_rim, 0.035, segs=1)
+  | move(0, 0, 0.48)
+
+_shroud_collar = pipe(0.72, 0.46, 0.26, segs=12)
+  | bevel(top_rim, 0.025, segs=1)
+  | move(0, 0, 0.90)
+
+_shoulder_pod = extrude2d([
+    (-0.18, -0.24),
+    (0.24, -0.16),
+    (0.32, 0.0),
+    (0.24, 0.16),
+    (-0.18, 0.24),
+    (-0.24, 0.0)
+  ], 0.0, 0.52)
+  | bevel(top_rim, 0.03, segs=1)
+  | bevel(bottom_rim, 0.03, segs=1)
+  | rot(0, -14, 0)
+  | radial(4, r=0.84, axis=z)
+  | move(0, 0, 0.44)
+
+_top_crown = cone(0.48, 0.28, 0.22, segs=12)
+  | cut(cyl(0.22, 0.30, segs=12))
+  | bevel(top_rim, 0.02, segs=1)
+  | move(0, 0, 1.14)
+
+armor_hull = _shroud_main
+  | add(_shroud_collar)
+  | add(_shoulder_pod)
+  | add(_top_crown)
+  | smooth(angle=32)
+  | mat("pearl_armor", color=(0.94, 0.95, 0.98), metallic=0.15, roughness=0.35)
+
+# --- 2. Gunmetal Mechanical Frame & Turbine Vanes ---
+_central_hub = cyl(0.34, 0.92, segs=24)
+  | bevel(top_rim, 0.025, segs=1)
+  | move(0, 0, 0.24)
+
+_nozzle_bell = cone(0.44, 0.54, 0.36, segs=16)
+  | cut(cone(0.34, 0.44, 0.42, segs=16) | move(0, 0, -0.03))
+  | bevel(bottom_rim, 0.02, segs=1)
+  | move(0, 0, 0.04)
+
+_turbine_vane = box(0.34, 0.05, 0.18)
+  | rot(24, 0, 0)
+  | radial(10, r=0.38, axis=z)
+  | move(0, 0, 0.68)
+
+_strut_arm = box(0.42, 0.10, 0.12)
+  | radial(4, r=0.52, axis=z)
+  | move(0, 0, 0.64)
+
+mech_frame = _central_hub
+  | add(_nozzle_bell)
+  | add(_turbine_vane)
+  | add(_strut_arm)
+  | smooth(angle=32)
+  | mat("gunmetal_frame", color=(0.16, 0.18, 0.26), metallic=0.55, roughness=0.45)
+
+# --- 3. Crimson-Coral Swept Stabilizer Fins ---
+_fin_blade = extrude2d([
+    (0.0, -0.18),
+    (0.76, 0.14),
+    (0.96, 0.36),
+    (0.42, 0.32),
+    (0.0, 0.16)
+  ], -0.04, 0.04)
+  | bevel(top_rim, 0.012, segs=1)
+  | bevel(bottom_rim, 0.012, segs=1)
+  | rot(90, 0, 0)
+  | rot(0, -10, 45)
+  | radial(4, r=0.72, axis=z)
+  | move(0, 0, 0.72)
+
+_upper_crest = extrude2d([
+    (-0.04, -0.14),
+    (0.04, -0.14),
+    (0.04, 0.24),
+    (-0.04, 0.24)
+  ], 0.0, 0.30)
+  | bevel(top_rim, 0.012, segs=1)
+  | rot(18, 0, 0)
+  | radial(2, r=0.38, axis=z)
+  | move(0, 0, 1.18)
+
+aero_fins = _fin_blade
+  | add(_upper_crest)
+  | smooth(angle=32)
+  | mat("crimson_fins", color=(0.94, 0.24, 0.20), metallic=0.10, roughness=0.30)
+
+# --- 4. Glowing Cyan Plasma Core & Energy Rings ---
+_core_orb = sphere(0.24, segs=24)
+  | move(0, 0, 1.24)
+
+_exhaust_plume = cone(0.26, 0.04, 0.42, segs=20)
+  | move(0, 0, -0.22)
+
+_energy_ring_outer = torus(1.18, 0.032, segs=48)
+  | rot(12, 0, 0)
+  | move(0, 0, 0.72)
+
+_energy_ring_inner = torus(0.66, 0.026, segs=48)
+  | rot(-16, 10, 0)
+  | move(0, 0, 1.26)
+
+plasma_core = _core_orb
+  | add(_exhaust_plume)
+  | add(_energy_ring_outer)
+  | add(_energy_ring_inner)
+  | smooth(angle=45)
+  | mat("cyan_core", color=(0.18, 0.92, 1.0), metallic=0.05, roughness=0.15, emissive=(0.30, 2.20, 3.80))
+
+# --- 5. Warm Amber Sensor Accents ---
+_visor_bar = box(0.10, 0.18, 0.14)
+  | radial(4, r=1.08, axis=z)
+  | move(0, 0, 0.72)
+
+amber_sensors = _visor_bar
+  | smooth(angle=30)
+  | mat("amber_sensors", color=(1.0, 0.70, 0.18), metallic=0.05, roughness=0.20, emissive=(2.60, 1.25, 0.15))

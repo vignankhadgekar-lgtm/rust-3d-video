@@ -7,6 +7,9 @@ struct FrameUniforms {
     cutaway_plane: vec4<f32>,
     cutaway_params: vec4<f32>,
     env_params: vec4<f32>,
+    toon_params: vec4<f32>,
+    toon_shadow: vec4<f32>,
+    outline_params: vec4<f32>,
 }
 
 struct ObjectUniforms {
@@ -59,6 +62,11 @@ struct ShadowVertexOutput {
 struct SkyVertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) ndc: vec2<f32>,
+}
+
+struct OutlineVertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
 }
 
 const PI: f32 = 3.14159265359;
@@ -144,8 +152,80 @@ fn fs_sky(in: SkyVertexOutput) -> @location(0) vec4<f32> {
         sky += grid_color * (minor_line * 0.14 + major_line * 0.34);
         return vec4<f32>(sky, 1.0);
     }
+    if env_mode == 3 {
+        // anime_sunset: Makoto-Shinkai-inspired deep indigo zenith -> twilight violet -> coral-orange horizon -> golden glow
+        let up = ray_dir.y;
+        let nadir = vec3<f32>(0.045, 0.032, 0.115);
+        let horizon_coral = vec3<f32>(1.18, 0.34, 0.15);
+        let mid_violet = vec3<f32>(0.34, 0.11, 0.38);
+        let zenith_indigo = vec3<f32>(0.020, 0.028, 0.125);
+
+        let t_ground = smoothstep(-0.28, 0.01, up);
+        let t_mid = smoothstep(0.01, 0.18, up);
+        let t_zenith = smoothstep(0.14, 0.44, up);
+
+        var sky = mix(nadir, horizon_coral, t_ground);
+        sky = mix(sky, mid_violet, t_mid);
+        sky = mix(sky, zenith_indigo, t_zenith);
+
+        // Warm golden sunset horizon glow
+        let sun_dir = normalize(vec3<f32>(0.42, 0.11, -0.90));
+        let sun_dot = max(dot(ray_dir, sun_dir), 0.0);
+        let horizon_band = exp(-abs(up - 0.03) * 9.5);
+        sky += vec3<f32>(1.45, 0.62, 0.18) * pow(sun_dot, 5.0) * (0.45 + 0.55 * horizon_band);
+        sky += vec3<f32>(2.10, 1.15, 0.42) * pow(sun_dot, 36.0) * 0.65;
+
+        return vec4<f32>(sky, 1.0);
+    }
+    if env_mode == 4 {
+        // cartoon_pastel: crisp modern cartoon explainer sky (vibrant sky-cyan to warm cream)
+        let up = ray_dir.y;
+        let nadir = vec3<f32>(0.76, 0.72, 0.63);
+        let horizon = vec3<f32>(1.04, 0.94, 0.76);
+        let mid_aqua = vec3<f32>(0.48, 0.84, 0.94);
+        let zenith = vec3<f32>(0.18, 0.66, 0.96);
+
+        let t_ground = smoothstep(-0.42, -0.10, up);
+        let t_mid = smoothstep(-0.10, 0.14, up);
+        let t_zenith = smoothstep(0.10, 0.48, up);
+
+        var sky = mix(nadir, horizon, t_ground);
+        sky = mix(sky, mid_aqua, t_mid);
+        sky = mix(sky, zenith, t_zenith);
+        return vec4<f32>(sky, 1.0);
+    }
 
     return vec4<f32>(frame.fog_color.rgb, 1.0);
+}
+
+@vertex
+fn vs_outline(in: VertexInput) -> OutlineVertexOutput {
+    var out: OutlineVertexOutput;
+    let world_pos = (object.model * vec4<f32>(in.position, 1.0)).xyz;
+    let normal_3x3 = mat3x3<f32>(
+        object.normal_mat[0].xyz,
+        object.normal_mat[1].xyz,
+        object.normal_mat[2].xyz,
+    );
+    let world_normal = normalize(normal_3x3 * in.normal);
+    let cam_dist = length(frame.camera_pos.xyz - world_pos);
+    let dist_scale = clamp(0.45 + 0.16 * cam_dist, 0.5, 2.5);
+    let extruded_world = world_pos + world_normal * (frame.outline_params.w * dist_scale);
+    out.world_pos = extruded_world;
+    out.clip_position = frame.view_proj * vec4<f32>(extruded_world, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_outline(in: OutlineVertexOutput) -> @location(0) vec4<f32> {
+    if is_cutaway_clipped(in.world_pos) {
+        discard;
+    }
+    let dist = length(frame.camera_pos.xyz - in.world_pos);
+    let fog_density = frame.fog_color.w;
+    let fog_factor = clamp(1.0 - exp(-pow(dist * fog_density, 2.0)), 0.0, 1.0);
+    let final_color = mix(frame.outline_params.rgb, frame.fog_color.rgb, fog_factor);
+    return vec4<f32>(final_color, 1.0);
 }
 
 @vertex
@@ -300,31 +380,110 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
         sky_color = vec3<f32>(0.26, 0.38, 0.58);
         ground_color = vec3<f32>(0.06, 0.10, 0.18);
         softbox_strength = 0.90;
+    } else if env_mode == 3 {
+        // anime_sunset: warm golden-amber key, cool violet fill, warm coral rim
+        key_color = vec3<f32>(1.0, 0.76, 0.50) * 3.80;
+        fill_color = vec3<f32>(0.52, 0.42, 0.96) * 1.45;
+        rim_color = vec3<f32>(1.0, 0.62, 0.35) * 2.15;
+        sky_color = vec3<f32>(0.36, 0.22, 0.52);
+        ground_color = vec3<f32>(0.10, 0.07, 0.18);
+        softbox_strength = 0.85;
+    } else if env_mode == 4 {
+        // cartoon_pastel: crisp bright key, sky-cyan fill, clean warm ambient
+        key_color = vec3<f32>(1.0, 0.98, 0.92) * 4.00;
+        fill_color = vec3<f32>(0.68, 0.90, 1.0) * 1.55;
+        rim_color = vec3<f32>(1.0, 0.97, 0.88) * 1.85;
+        sky_color = vec3<f32>(0.56, 0.84, 0.98);
+        ground_color = vec3<f32>(0.50, 0.46, 0.40);
+        softbox_strength = 0.95;
     }
 
-    let key_shadow = sample_shadow_pcf(in.shadow_pos, n, normalize(key_dir));
-
-    var lo = vec3<f32>(0.0);
-    lo += eval_directional_light(key_dir, key_color, n, v, albedo, metallic, roughness, f0) * key_shadow;
-    lo += eval_directional_light(fill_dir, fill_color, n, v, albedo, metallic, roughness, f0);
-    lo += eval_directional_light(rim_dir, rim_color, n, v, albedo, metallic, roughness, f0);
-
-    // Hemisphere sky/ground ambient + studio reflection approximation
-    let hemi_factor = n.y * 0.5 + 0.5;
-    let ambient_irradiance = mix(ground_color, sky_color, hemi_factor);
-
-    let f_ambient = fresnel_schlick_roughness(max(dot(n, v), 0.0), f0, roughness);
-    let kd_ambient = (vec3<f32>(1.0) - f_ambient) * (1.0 - metallic);
-    let diffuse_ambient = kd_ambient * albedo * ambient_irradiance;
-
-    let r = reflect(-v, n);
-    let env_horizon = mix(ground_color * 0.5, sky_color * 1.45, smoothstep(-0.25, 0.65, r.y));
-    let softbox_dir = normalize(vec3<f32>(0.55, 0.85, 0.55));
-    let softbox_glow = pow(max(dot(r, softbox_dir), 0.0), mix(32.0, 2.0, roughness)) * softbox_strength;
-    let spec_ambient = f_ambient * (env_horizon + vec3<f32>(1.0, 0.95, 0.88) * softbox_glow) * (1.0 - roughness * 0.7);
-
+    let key_l = normalize(key_dir);
+    let key_shadow = sample_shadow_pcf(in.shadow_pos, n, key_l);
     let interior_scale = select(0.75, 1.0, is_front);
-    var shaded_color = (lo + diffuse_ambient + spec_ambient) * interior_scale + object.emissive.rgb;
+    var shaded_color = vec3<f32>(0.0);
+
+    if frame.toon_params.x >= 0.5 {
+        // Toon / Anime cel-shading mode
+        let band_count = clamp(round(frame.toon_params.y), 2.0, 4.0);
+        let ndl_raw = max(dot(n, key_l), 0.0);
+        let ndl = ndl_raw * mix(0.26, 1.0, key_shadow);
+        let ndl_shifted = clamp(ndl * 1.15 + 0.05, 0.0, 0.9999);
+
+        let scaled = ndl_shifted * band_count;
+        let band_idx = floor(scaled);
+        let band_frac = fract(scaled);
+        let aa_step = smoothstep(0.0, 0.05, band_frac);
+        let quantized = clamp((band_idx - 1.0 + aa_step) / (band_count - 1.0), 0.0, 1.0);
+
+        let key_max = max(max(key_color.r, key_color.g), max(key_color.b, 0.001));
+        let key_tint = key_color / key_max;
+        let lit_brightness = clamp(length(key_color) * 0.28, 0.90, 1.35);
+        let lit_color = albedo * mix(vec3<f32>(1.0), key_tint, 0.50) * lit_brightness + albedo * sky_color * 0.20;
+
+        let albedo_luma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let shadow_tint = frame.toon_shadow.rgb;
+        var shadow_color = mix(albedo * 0.24, shadow_tint * (0.55 + 0.65 * albedo_luma), 0.55);
+        if env_mode == 4 {
+            // Bright clean cartoon shadows
+            shadow_color = mix(shadow_color, albedo * 0.52 + sky_color * 0.08, 0.42);
+        }
+
+        var toon_diffuse = mix(shadow_color, lit_color, quantized);
+
+        // Optional comic-book halftone dots inside the shadow band
+        if frame.toon_shadow.w >= 0.5 && quantized < 0.45 {
+            let angle = 0.523599;
+            let ca = cos(angle);
+            let sa = sin(angle);
+            let p = in.clip_position.xy;
+            let rot_p = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+            let cell = fract(rot_p / 8.0) - vec2<f32>(0.5);
+            let d = length(cell);
+            let dot_radius = mix(0.32, 0.12, quantized / 0.45);
+            let dot_mask = 1.0 - smoothstep(dot_radius - 0.08, dot_radius + 0.08, d);
+            toon_diffuse = mix(toon_diffuse, toon_diffuse * 0.52, dot_mask * 0.78);
+        }
+
+        // Crisp cartoon specular highlight spot
+        let h = normalize(v + key_l);
+        let n_dot_h = max(dot(n, h), 0.0);
+        let spec_thresh = clamp(frame.toon_params.w, 0.0, 0.995);
+        let spec_spot = smoothstep(spec_thresh - 0.012, spec_thresh + 0.012, n_dot_h);
+        let spec_strength = mix(0.25, 1.10, 1.0 - roughness) * mix(1.0, 1.35, metallic);
+        let toon_spec = key_tint * spec_spot * spec_strength * step(0.15, ndl);
+
+        // Sharp stepped anime rim highlight
+        let rim_max = max(max(rim_color.r, rim_color.g), max(rim_color.b, 0.001));
+        let rim_tint = rim_color / rim_max;
+        let fresnel = 1.0 - max(dot(n, v), 0.0);
+        let rim_gate = smoothstep(-0.15, 0.25, dot(n, key_l) * 0.5 + 0.5);
+        let rim_mask = smoothstep(0.62, 0.66, fresnel) * rim_gate;
+        let toon_rim = rim_tint * rim_mask * frame.toon_params.z * 0.85;
+
+        shaded_color = (toon_diffuse + toon_spec + toon_rim) * interior_scale + object.emissive.rgb;
+    } else {
+        var lo = vec3<f32>(0.0);
+        lo += eval_directional_light(key_dir, key_color, n, v, albedo, metallic, roughness, f0) * key_shadow;
+        lo += eval_directional_light(fill_dir, fill_color, n, v, albedo, metallic, roughness, f0);
+        lo += eval_directional_light(rim_dir, rim_color, n, v, albedo, metallic, roughness, f0);
+
+        // Hemisphere sky/ground ambient + studio reflection approximation
+        let hemi_factor = n.y * 0.5 + 0.5;
+        let ambient_irradiance = mix(ground_color, sky_color, hemi_factor);
+
+        let f_ambient = fresnel_schlick_roughness(max(dot(n, v), 0.0), f0, roughness);
+        let kd_ambient = (vec3<f32>(1.0) - f_ambient) * (1.0 - metallic);
+        let diffuse_ambient = kd_ambient * albedo * ambient_irradiance;
+
+        let r = reflect(-v, n);
+        let env_horizon = mix(ground_color * 0.5, sky_color * 1.45, smoothstep(-0.25, 0.65, r.y));
+        let softbox_dir = normalize(vec3<f32>(0.55, 0.85, 0.55));
+        let softbox_glow = pow(max(dot(r, softbox_dir), 0.0), mix(32.0, 2.0, roughness)) * softbox_strength;
+        let spec_ambient = f_ambient * (env_horizon + vec3<f32>(1.0, 0.95, 0.88) * softbox_glow) * (1.0 - roughness * 0.7);
+
+        shaded_color = (lo + diffuse_ambient + spec_ambient) * interior_scale + object.emissive.rgb;
+    }
 
     if frame.env_params.y >= 0.5 && object.material.z >= 0.5 {
         let signed_dist = cutaway_signed_distance(in.world_pos);

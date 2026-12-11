@@ -2,14 +2,16 @@
 
 A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos. Includes a zero-dependency stdio MCP server (`--mcp`) for AI agent integration.
 
-![Render Preview](docs/preview_final.png)
-![Cutaway Studio Preview](docs/preview_cutaway.png)
+| Anime / Toon (`anime_sunset`) | Bright Studio Cutaway (`bright_studio`) | Dark Studio PBR (`dark_studio`) |
+| :---: | :---: | :---: |
+| ![Anime Toon Preview](docs/preview_anime.png) | ![Cutaway Studio Preview](docs/preview_cutaway.png) | ![Dark Studio PBR Preview](docs/preview_final.png) |
 
 ## Features
 
 - **Headless `wgpu` Rendering**: Offscreen `Rgba8UnormSrgb` color + `Depth32Float` depth targets with automatic software adapter fallback when no hardware GPU is available.
-- **PBR, UV Image Textures & Post-Processing**: WGSL physically based shading (`shaders/pbr.wgsl`) with `TEXCOORD_0` UV mapping, glTF/GLB `base_color_texture` loading, per-object `"texture"` PNG overrides, and post-processing (`shaders/post.wgsl`) with configurable bloom, vignette, and fog.
-- **Environment Skybox Presets**: Optional `"environment"` preset in `scene.json` (`"dark_studio"` default, `"bright_studio"` gradient studio backdrop with bright 3-point lighting, `"blueprint"` technical dark-blue backdrop with subtle grid).
+- **PBR & Toon / Anime Cel-Shading**: WGSL physically based shading (`"shading": "pbr"`, default) or stylized cel-shading (`"shading": "toon"`) with stepped diffuse bands (`2..=4`), colored anime `shadow_tint`, sharp stepped `rim_strength`, crisp `specular_threshold`, optional comic-book `halftone` dots, and a cutaway-aware inverted-hull 3D ink `outline` pass.
+- **UV Image Textures & Post-Processing**: `TEXCOORD_0` UV mapping, glTF/GLB `base_color_texture` loading, per-object `"texture"` PNG overrides, and post-processing (`shaders/post.wgsl`) with configurable bloom, vignette, FXAA, and fog.
+- **Environment Skybox Presets**: Optional `"environment"` preset in `scene.json`: `"dark_studio"` (default), `"bright_studio"` (gradient studio backdrop with bright 3-point lighting), `"blueprint"` (technical dark-blue backdrop with subtle grid), `"anime_sunset"` (Makoto-Shinkai-inspired deep indigo to coral-orange and golden horizon glow with warm key and cool violet fill), and `"cartoon_pastel"` (vibrant sky-cyan to warm cream explainer sky with bright clean shadows).
 - **Animated Cutaway Clipping Planes**: Optional `"cutaway"` plane in `scene.json` with `normal`, static `offset` or cubic ease-in-out `offset_keyframes`, configurable highlight `rim_width` and `rim_color`, and matching shadow-pass clipping so light enters the cut-open interior.
 - **Declarative `scene.json` Timelines**:
   - Built-in primitives (`cube`, `plane`, `sphere`, `cylinder`), `.glb` models, and `.sculta` / `.forma` procedural models (`"kind": "sculta"` or `"kind": "forma"`).
@@ -41,11 +43,45 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 
 ### Example Scenes
 
+- `scenes/anime_showcase.json` — Anime / toon cel-shaded `models/mecha_core.forma` in `"anime_sunset"` with 3D ink outlines
 - `scenes/cutaway_studio.json` — Bright studio gradient + animated cutaway slicing through `models/turbine_hub.forma`
 - `scenes/final_showcase.json` — Cyber core showcase with bloom and keyframed camera
 - `scenes/solar_system.json` — Multi-planet orbital simulation
 - `scenes/forma_showcase.json` — Procedural `.forma` turbine hub showcase
 - `scenes/studio_demo.json` — Studio lighting demo
+
+### v0.4.0 `scene.json` Features (`shading`, `toon`, `outline`, stylized skies)
+
+```json
+{
+  "environment": "anime_sunset",
+  "shading": "toon",
+  "toon": {
+    "bands": 3,
+    "shadow_tint": [0.22, 0.24, 0.42],
+    "rim_strength": 0.75,
+    "specular_threshold": 0.85,
+    "halftone": false
+  },
+  "outline": {
+    "enabled": true,
+    "width": 0.022,
+    "color": [0.06, 0.05, 0.09]
+  },
+  "objects": [
+    {
+      "kind": "forma",
+      "path": "models/mecha_core.forma",
+      "spin_deg_per_sec": 30.0
+    }
+  ]
+}
+```
+
+- `shading`: `"pbr"` (default, preserves physically based shading) or `"toon"` (stepped cel-shading).
+- `toon`: Optional cel-shading settings — `bands` (`2..=4`, default `3`), `shadow_tint` (default `[0.22, 0.24, 0.42]`), `rim_strength` (default `0.75`), `specular_threshold` (default `0.85`), and `halftone` (default `false`, comic-book halftone dots inside the shadow band).
+- `outline`: Optional inverted-hull 3D ink outline pass — `enabled` (defaults to `true` when `"shading": "toon"`, `false` for `"pbr"`), `width` (default `0.025`), and `color` (default `[0.06, 0.05, 0.09]`), distance-scaled and cutaway-aware.
+- `environment`: `"dark_studio"` (default), `"bright_studio"`, `"blueprint"`, `"anime_sunset"`, or `"cartoon_pastel"`.
 
 ### v0.3.0 `scene.json` Features (`environment`, `texture`, `cutaway`)
 
@@ -72,7 +108,6 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 }
 ```
 
-- `environment`: `"dark_studio"` (default), `"bright_studio"`, or `"blueprint"`.
 - `texture`: Optional PNG path on any object (or auto-loaded from glTF/GLB `base_color_texture`).
 - `cutaway`: Optional clipping plane with `normal`, static `offset` or `offset_keyframes`, `rim_width` (default `0.03`), and `rim_color` (default `[1.0, 0.35, 0.08]`); set `"cutaway": false` on individual objects (such as a floor plane) to keep them unclipped.
 

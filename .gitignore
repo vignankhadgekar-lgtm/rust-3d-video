@@ -5,3 +5,4 @@ target/forma_cache/
 *.png
 !docs/preview_final.png
 !docs/preview_cutaway.png
+!docs/preview_anime.png

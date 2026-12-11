@@ -1,0 +1,135 @@
+{
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "duration": 4.0,
+  "environment": "anime_sunset",
+  "shading": "toon",
+  "toon": {
+    "bands": 3,
+    "shadow_tint": [0.22, 0.24, 0.42],
+    "rim_strength": 0.78,
+    "specular_threshold": 0.85,
+    "halftone": false
+  },
+  "outline": {
+    "enabled": true,
+    "width": 0.022,
+    "color": [0.06, 0.05, 0.09]
+  },
+  "bloom_threshold": 1.15,
+  "bloom_intensity": 0.40,
+  "vignette": 0.14,
+  "objects": [
+    {
+      "kind": "forma",
+      "path": "models/mecha_core.forma",
+      "auto_center": true,
+      "position": [0.0, 0.15, 0.0],
+      "rotation_deg": [8.0, -25.0, 0.0],
+      "scale": [1.05, 1.05, 1.05],
+      "spin_deg_per_sec": 30.0,
+      "keyframes": [
+        {
+          "time": 0.0,
+          "position": [0.0, 0.12, 0.0],
+          "rotation_deg": [8.0, -25.0, -4.0]
+        },
+        {
+          "time": 2.0,
+          "position": [0.0, 0.24, 0.0],
+          "rotation_deg": [4.0, -5.0, 4.0]
+        },
+        {
+          "time": 4.0,
+          "position": [0.0, 0.12, 0.0],
+          "rotation_deg": [8.0, 15.0, -4.0]
+        }
+      ]
+    },
+    {
+      "kind": "sphere",
+      "position": [1.45, 0.92, 0.0],
+      "scale": [0.15, 0.15, 0.15],
+      "color": [0.22, 0.92, 1.0],
+      "metallic": 0.1,
+      "roughness": 0.2,
+      "emissive": [0.30, 2.10, 3.60],
+      "orbit": {
+        "radius": 1.48,
+        "speed_deg_per_sec": 95.0,
+        "phase_deg": 20.0,
+        "inclination_deg": 18.0,
+        "center": [0.0, 0.92, 0.0]
+      }
+    },
+    {
+      "kind": "cube",
+      "position": [-1.45, 0.88, 0.0],
+      "scale": [0.20, 0.11, 0.30],
+      "color": [0.96, 0.28, 0.24],
+      "metallic": 0.15,
+      "roughness": 0.30,
+      "spin_deg_per_sec": 120.0,
+      "orbit": {
+        "radius": 1.52,
+        "speed_deg_per_sec": 95.0,
+        "phase_deg": 200.0,
+        "inclination_deg": -16.0,
+        "center": [0.0, 0.88, 0.0]
+      }
+    },
+    {
+      "kind": "cube",
+      "position": [0.0, 1.15, 1.48],
+      "scale": [0.16, 0.16, 0.16],
+      "color": [0.94, 0.95, 0.98],
+      "metallic": 0.15,
+      "roughness": 0.35,
+      "spin_deg_per_sec": -90.0,
+      "orbit": {
+        "radius": 1.54,
+        "speed_deg_per_sec": -75.0,
+        "phase_deg": 150.0,
+        "inclination_deg": 22.0,
+        "center": [0.0, 0.96, 0.0]
+      }
+    },
+    {
+      "kind": "sphere",
+      "position": [0.0, 0.72, -1.48],
+      "scale": [0.14, 0.14, 0.14],
+      "color": [1.0, 0.72, 0.18],
+      "metallic": 0.1,
+      "roughness": 0.2,
+      "emissive": [2.40, 1.15, 0.18],
+      "orbit": {
+        "radius": 1.54,
+        "speed_deg_per_sec": -75.0,
+        "phase_deg": 330.0,
+        "inclination_deg": 22.0,
+        "center": [0.0, 0.96, 0.0]
+      }
+    }
+  ],
+  "camera_keyframes": [
+    {
+      "time": 0.0,
+      "position": [2.95, 1.10, 3.85],
+      "target": [0.0, 0.92, 0.0],
+      "fov_deg": 40.0
+    },
+    {
+      "time": 2.0,
+      "position": [1.40, 0.95, 3.80],
+      "target": [0.0, 0.94, 0.0],
+      "fov_deg": 38.0
+    },
+    {
+      "time": 4.0,
+      "position": [-2.45, 1.18, 3.65],
+      "target": [0.0, 0.92, 0.0],
+      "fov_deg": 39.0
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -13,7 +14,7 @@ use crate::forma::compile_forma_to_glb;
 use crate::gltf_loader::load_gltf;
 use crate::mesh::{unit_cube, unit_cylinder, unit_plane, unit_sphere, MeshData, TextureData, Vertex};
 use crate::scene::{
-    srgb_to_linear, EnvironmentPreset, ObjectKind, RenderSettings, SceneConfig,
+    srgb_to_linear, EnvironmentPreset, ObjectKind, RenderSettings, SceneConfig, ShadingMode,
 };
 
 const SHADOW_MAP_SIZE: u32 = 2048;
@@ -29,6 +30,9 @@ struct FrameUniforms {
     cutaway_plane: [f32; 4],
     cutaway_params: [f32; 4],
     env_params: [f32; 4],
+    toon_params: [f32; 4],
+    toon_shadow: [f32; 4],
+    outline_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -54,6 +58,7 @@ struct PostUniforms {
 
 struct RenderItem {
     vertex_buffer: wgpu::Buffer,
+    outline_vertex_buffer: Option<wgpu::Buffer>,
     index_buffer: wgpu::Buffer,
     num_indices: u32,
     uniform_buffer: wgpu::Buffer,
@@ -72,6 +77,7 @@ pub struct Renderer {
     shadow_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
+    outline_pipeline: wgpu::RenderPipeline,
     bloom_extract_pipeline: wgpu::RenderPipeline,
     blur_h_pipeline: wgpu::RenderPipeline,
     blur_v_pipeline: wgpu::RenderPipeline,
@@ -104,6 +110,11 @@ pub struct Renderer {
     bg_linear: [f32; 3],
     fog_density: f32,
     env_mode: f32,
+    toon_params: [f32; 4],
+    toon_shadow: [f32; 4],
+    outline_params: [f32; 4],
+    outline_enabled: bool,
+    outline_width: f32,
     light_view_proj: Mat4,
 }
 
@@ -164,6 +175,55 @@ fn compute_light_view_proj() -> Mat4 {
     let light_view = Mat4::look_at_rh(light_pos, Vec3::ZERO, Vec3::Y);
     let light_proj = Mat4::orthographic_rh(-5.5, 5.5, -5.5, 5.5, 0.5, 30.0);
     light_proj * light_view
+}
+
+/// Computes position-welded smooth normals on a copy of `vertices` so inverted-hull
+/// outlines extrude seamlessly across hard edges without corner gaps.
+fn compute_smooth_outline_vertices(vertices: &[Vertex]) -> Vec<Vertex> {
+    let mut dirs_by_pos: HashMap<[i32; 3], Vec<Vec3>> = HashMap::new();
+    let quantize = |p: [f32; 3]| -> [i32; 3] {
+        [
+            (p[0] * 10_000.0).round() as i32,
+            (p[1] * 10_000.0).round() as i32,
+            (p[2] * 10_000.0).round() as i32,
+        ]
+    };
+
+    for v in vertices {
+        let n = Vec3::from(v.normal).normalize_or_zero();
+        if n.length_squared() < 1e-6 {
+            continue;
+        }
+        let key = quantize(v.position);
+        let list = dirs_by_pos.entry(key).or_default();
+        if !list.iter().any(|existing| existing.dot(n) > 0.999) {
+            list.push(n);
+        }
+    }
+
+    let smooth_by_pos: HashMap<[i32; 3], Vec3> = dirs_by_pos
+        .into_iter()
+        .map(|(k, dirs)| {
+            let sum = dirs.into_iter().fold(Vec3::ZERO, |acc, d| acc + d);
+            (k, sum.normalize_or_zero())
+        })
+        .collect();
+
+    vertices
+        .iter()
+        .map(|v| {
+            let key = quantize(v.position);
+            let smooth_n = smooth_by_pos
+                .get(&key)
+                .copied()
+                .filter(|n| n.length_squared() > 1e-6)
+                .unwrap_or_else(|| Vec3::from(v.normal).normalize_or(Vec3::Y));
+            Vertex {
+                normal: smooth_n.to_array(),
+                ..*v
+            }
+        })
+        .collect()
 }
 
 impl Renderer {
@@ -242,17 +302,48 @@ impl Renderer {
             EnvironmentPreset::DarkStudio => 0.0,
             EnvironmentPreset::BrightStudio => 1.0,
             EnvironmentPreset::Blueprint => 2.0,
+            EnvironmentPreset::AnimeSunset => 3.0,
+            EnvironmentPreset::CartoonPastel => 4.0,
         };
         let bg_linear = scene.background_color.map(srgb_to_linear).unwrap_or(match scene.environment {
             EnvironmentPreset::DarkStudio => srgb_to_linear([0.06, 0.07, 0.10]),
             EnvironmentPreset::BrightStudio => [0.68, 0.72, 0.78],
             EnvironmentPreset::Blueprint => [0.022, 0.060, 0.150],
+            EnvironmentPreset::AnimeSunset => [0.18, 0.09, 0.18],
+            EnvironmentPreset::CartoonPastel => [0.78, 0.88, 0.92],
         });
         let fog_density = scene.fog_density.unwrap_or(match scene.environment {
             EnvironmentPreset::DarkStudio => 0.055,
             EnvironmentPreset::BrightStudio => 0.025,
             EnvironmentPreset::Blueprint => 0.035,
+            EnvironmentPreset::AnimeSunset => 0.020,
+            EnvironmentPreset::CartoonPastel => 0.015,
         });
+        let toon_cfg = scene.resolved_toon();
+        let toon_params = [
+            match scene.shading {
+                ShadingMode::Pbr => 0.0,
+                ShadingMode::Toon => 1.0,
+            },
+            toon_cfg.bands as f32,
+            toon_cfg.rim_strength,
+            toon_cfg.specular_threshold,
+        ];
+        let shadow_tint_lin = srgb_to_linear(toon_cfg.shadow_tint);
+        let toon_shadow = [
+            shadow_tint_lin[0],
+            shadow_tint_lin[1],
+            shadow_tint_lin[2],
+            if toon_cfg.halftone { 1.0 } else { 0.0 },
+        ];
+        let (outline_enabled, outline_width, outline_color_srgb) = scene.resolved_outline();
+        let outline_color_lin = srgb_to_linear(outline_color_srgb);
+        let outline_params = [
+            outline_color_lin[0],
+            outline_color_lin[1],
+            outline_color_lin[2],
+            outline_width,
+        ];
         let light_view_proj = compute_light_view_proj();
         let view_proj = camera.view_proj();
         let inv_view_proj = view_proj.inverse();
@@ -280,6 +371,9 @@ impl Renderer {
             cutaway_plane,
             cutaway_params,
             env_params: [env_mode, cutaway_active, width as f32, height as f32],
+            toon_params,
+            toon_shadow,
+            outline_params,
         };
 
         let frame_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -596,6 +690,53 @@ impl Renderer {
             cache: None,
         });
 
+        let outline_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("outline-pipeline-layout"),
+                bind_group_layouts: &[&frame_bind_group_layout, &object_bind_group_layout],
+                push_constant_ranges: &[],
+            });
+
+        let outline_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("outline-render-pipeline"),
+            layout: Some(&outline_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_outline"),
+                buffers: &[Vertex::desc()],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_outline"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Front),
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let mut render_items = Vec::new();
         for (obj_idx, obj) in scene.objects.iter().enumerate() {
             let obj_override_tex_view = match &obj.texture {
@@ -698,6 +839,18 @@ impl Renderer {
                     contents: bytemuck::cast_slice(&mesh.vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
+                let outline_vertex_buffer = if outline_enabled && outline_width > 0.0 {
+                    let outline_verts = compute_smooth_outline_vertices(&mesh.vertices);
+                    Some(
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-outline-vb")),
+                            contents: bytemuck::cast_slice(&outline_verts),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        }),
+                    )
+                } else {
+                    None
+                };
                 let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(&format!("obj-{obj_idx}-sub-{sub_idx}-ib")),
                     contents: bytemuck::cast_slice(&mesh.indices),
@@ -751,6 +904,7 @@ impl Renderer {
 
                 render_items.push(RenderItem {
                     vertex_buffer,
+                    outline_vertex_buffer,
                     index_buffer,
                     num_indices: mesh.indices.len() as u32,
                     uniform_buffer,
@@ -843,6 +997,8 @@ impl Renderer {
 
         let default_vignette = match scene.environment {
             EnvironmentPreset::BrightStudio => 0.10,
+            EnvironmentPreset::AnimeSunset => 0.15,
+            EnvironmentPreset::CartoonPastel => 0.06,
             EnvironmentPreset::DarkStudio | EnvironmentPreset::Blueprint => 0.25,
         };
         let post_uniforms = PostUniforms {
@@ -1018,6 +1174,7 @@ impl Renderer {
             shadow_pipeline,
             sky_pipeline,
             pipeline,
+            outline_pipeline,
             bloom_extract_pipeline,
             blur_h_pipeline,
             blur_v_pipeline,
@@ -1050,6 +1207,11 @@ impl Renderer {
             bg_linear,
             fog_density,
             env_mode,
+            toon_params,
+            toon_shadow,
+            outline_params,
+            outline_enabled,
+            outline_width,
             light_view_proj,
         })
     }
@@ -1096,6 +1258,9 @@ impl Renderer {
                 self.width as f32,
                 self.height as f32,
             ],
+            toon_params: self.toon_params,
+            toon_shadow: self.toon_shadow,
+            outline_params: self.outline_params,
         };
         self.queue.write_buffer(
             &self.frame_uniform_buffer,
@@ -1205,6 +1370,22 @@ impl Renderer {
                 render_pass.set_vertex_buffer(0, item.vertex_buffer.slice(..));
                 render_pass.set_index_buffer(item.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 render_pass.draw_indexed(0..item.num_indices, 0, 0..1);
+            }
+
+            if self.outline_enabled && self.outline_width > 0.0 {
+                render_pass.set_pipeline(&self.outline_pipeline);
+                render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                for item in &self.render_items {
+                    if let Some(outline_vb) = &item.outline_vertex_buffer {
+                        render_pass.set_bind_group(1, &item.bind_group, &[]);
+                        render_pass.set_vertex_buffer(0, outline_vb.slice(..));
+                        render_pass.set_index_buffer(
+                            item.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        render_pass.draw_indexed(0..item.num_indices, 0, 0..1);
+                    }
+                }
             }
         }
 

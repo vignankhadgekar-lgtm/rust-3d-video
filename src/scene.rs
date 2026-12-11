@@ -12,6 +12,61 @@ pub enum EnvironmentPreset {
     DarkStudio,
     BrightStudio,
     Blueprint,
+    AnimeSunset,
+    CartoonPastel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadingMode {
+    #[default]
+    Pbr,
+    Toon,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ToonConfig {
+    #[serde(default = "default_toon_bands")]
+    pub bands: u32,
+    #[serde(default = "default_toon_shadow_tint")]
+    pub shadow_tint: [f32; 3],
+    #[serde(default = "default_toon_rim_strength")]
+    pub rim_strength: f32,
+    #[serde(default = "default_toon_specular_threshold")]
+    pub specular_threshold: f32,
+    #[serde(default)]
+    pub halftone: bool,
+}
+
+impl Default for ToonConfig {
+    fn default() -> Self {
+        Self {
+            bands: default_toon_bands(),
+            shadow_tint: default_toon_shadow_tint(),
+            rim_strength: default_toon_rim_strength(),
+            specular_threshold: default_toon_specular_threshold(),
+            halftone: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct OutlineConfig {
+    pub enabled: Option<bool>,
+    #[serde(default = "default_outline_width")]
+    pub width: f32,
+    #[serde(default = "default_outline_color")]
+    pub color: [f32; 3],
+}
+
+impl Default for OutlineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: None,
+            width: default_outline_width(),
+            color: default_outline_color(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -38,6 +93,10 @@ pub struct SceneConfig {
     pub preset: Option<String>,
     #[serde(default)]
     pub environment: EnvironmentPreset,
+    #[serde(default)]
+    pub shading: ShadingMode,
+    pub toon: Option<ToonConfig>,
+    pub outline: Option<OutlineConfig>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<u32>,
@@ -96,6 +155,7 @@ pub struct SceneValidationSummary {
     pub valid: bool,
     pub scene_path: String,
     pub environment: EnvironmentPreset,
+    pub shading: ShadingMode,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -188,6 +248,30 @@ fn default_scale() -> [f32; 3] {
 
 fn default_fov_deg() -> f32 {
     45.0
+}
+
+fn default_toon_bands() -> u32 {
+    3
+}
+
+fn default_toon_shadow_tint() -> [f32; 3] {
+    [0.22, 0.24, 0.42]
+}
+
+fn default_toon_rim_strength() -> f32 {
+    0.75
+}
+
+fn default_toon_specular_threshold() -> f32 {
+    0.85
+}
+
+fn default_outline_width() -> f32 {
+    0.025
+}
+
+fn default_outline_color() -> [f32; 3] {
+    [0.06, 0.05, 0.09]
 }
 
 fn ease_in_out_cubic(t: f32) -> f32 {
@@ -338,6 +422,9 @@ impl SceneConfig {
         Self {
             preset: None,
             environment: EnvironmentPreset::DarkStudio,
+            shading: ShadingMode::Pbr,
+            toon: None,
+            outline: None,
             width: None,
             height: None,
             fps: None,
@@ -455,10 +542,51 @@ impl SceneConfig {
         })
     }
 
+    pub fn resolved_toon(&self) -> ToonConfig {
+        let mut cfg = self.toon.clone().unwrap_or_default();
+        cfg.bands = cfg.bands.clamp(2, 4);
+        cfg.rim_strength = cfg.rim_strength.max(0.0);
+        cfg.specular_threshold = cfg.specular_threshold.clamp(0.0, 1.0);
+        cfg
+    }
+
+    pub fn resolved_outline(&self) -> (bool, f32, [f32; 3]) {
+        let default_enabled = self.shading == ShadingMode::Toon;
+        match &self.outline {
+            Some(o) => (
+                o.enabled.unwrap_or(default_enabled),
+                o.width.max(0.0),
+                o.color,
+            ),
+            None => (
+                default_enabled,
+                default_outline_width(),
+                default_outline_color(),
+            ),
+        }
+    }
+
     pub fn validate(&self, scene_path: &Path) -> Result<SceneValidationSummary> {
         let settings = self.resolve_settings(None, None, None, None)?;
         let mut model_paths = Vec::new();
         let mut texture_paths = Vec::new();
+
+        if let Some(toon) = &self.toon {
+            if !toon.rim_strength.is_finite() || toon.rim_strength < 0.0 {
+                return Err(anyhow!("toon.rim_strength must be a non-negative finite number"));
+            }
+            if !toon.specular_threshold.is_finite()
+                || !(0.0..=1.0).contains(&toon.specular_threshold)
+            {
+                return Err(anyhow!("toon.specular_threshold must be a finite number in [0.0, 1.0]"));
+            }
+        }
+
+        if let Some(outline) = &self.outline {
+            if !outline.width.is_finite() || outline.width < 0.0 {
+                return Err(anyhow!("outline.width must be a non-negative finite number"));
+            }
+        }
 
         if let Some(cutaway) = &self.cutaway {
             if Vec3::from(cutaway.normal).length_squared() <= 1e-8 {
@@ -511,6 +639,7 @@ impl SceneConfig {
             valid: true,
             scene_path: scene_path.display().to_string(),
             environment: self.environment,
+            shading: self.shading,
             width: settings.width,
             height: settings.height,
             fps: settings.fps,
