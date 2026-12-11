@@ -1,7 +1,12 @@
 [package]
 name = "rust-3d-video"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2021"
+description = "Lightweight headless Rust 2D/2.5D/3D cartoon and anime video rendering engine powered by wgpu, WGSL, and FFmpeg with a built-in stdio MCP server."
+license = "MIT"
+repository = "https://github.com/vignankhadgekar-lgtm/rust-3d-video"
+keywords = ["anime", "cartoon", "wgpu", "video", "mcp"]
+categories = ["rendering", "multimedia::video", "command-line-utilities"]
 
 [dependencies]
 wgpu = "24"

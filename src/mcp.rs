@@ -257,19 +257,7 @@ fn call_render_gif(args: &Map<String, Value>) -> std::result::Result<Value, Stri
 
     let outcome = (|| -> Result<String> {
         let scene = SceneConfig::load(scene_path)?;
-        let base_settings = scene.resolve_settings(None, None, None, None)?;
-        let target_fps = fps_arg.unwrap_or_else(|| base_settings.fps.min(15).max(1));
-        let (target_w, target_h) = match width_arg {
-            Some(w) => {
-                let scaled_h = ((base_settings.height as f32
-                    * (w as f32 / base_settings.width.max(1) as f32))
-                    .round() as u32)
-                    .max(2);
-                (Some(w), Some(scaled_h))
-            }
-            None => (None, None),
-        };
-        let settings = scene.resolve_settings(target_w, target_h, Some(target_fps), None)?;
+        let settings = scene.resolve_gif_settings(width_arg, None, fps_arg, None)?;
         render_gif_file(scene, &settings, out_path)?;
         let payload = json!({
             "out_path": out_path.display().to_string(),
@@ -407,4 +395,51 @@ pub fn run_stdio_server() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_initialize_and_tools_list() {
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "cargo-test", "version": "1.0" }
+            }
+        });
+        let init_resp = handle_request(init_req).expect("initialize returns response");
+        assert_eq!(init_resp["id"], 1);
+        assert_eq!(init_resp["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(init_resp["result"]["serverInfo"]["name"], "rust-3d-video");
+        assert_eq!(
+            init_resp["result"]["serverInfo"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        });
+        assert!(handle_request(notif).is_none());
+
+        let tools_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        });
+        let tools_resp = handle_request(tools_req).expect("tools/list returns response");
+        let tools = tools_resp["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["validate_scene", "render_preview", "render_video", "render_gif"]
+        );
+    }
 }

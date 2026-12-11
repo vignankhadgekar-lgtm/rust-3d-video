@@ -19,8 +19,8 @@ use crate::mesh::{
 use crate::overlay::composite_overlays;
 use crate::particles::{build_particle_vertices, ParticleVertex};
 use crate::scene::{
-    srgb_to_linear, CameraProjection, EasingCurve, EnvironmentPreset, ObjectKind, OverlayConfig,
-    RenderSettings, ResolvedShot, SceneConfig, ShadingMode, TransitionKind,
+    lookup_shot_at, srgb_to_linear, CameraProjection, EasingCurve, EnvironmentPreset, ObjectKind,
+    OverlayConfig, RenderSettings, ResolvedShot, SceneConfig, ShadingMode, TransitionKind,
 };
 
 const SHADOW_MAP_SIZE: u32 = 2048;
@@ -1839,19 +1839,11 @@ impl Renderer {
             return Err(anyhow!("Scene contains no renderable shots"));
         }
 
-        let mut shot_idx = self.shots.len() - 1;
-        let mut shot_start = 0.0f32;
-        for (idx, s) in self.shots.iter().enumerate() {
-            let end = shot_start + s.duration;
-            if time_sec < end || idx + 1 == self.shots.len() {
-                shot_idx = idx;
-                break;
-            }
-            shot_start = end;
-        }
+        let durations: Vec<f32> = self.shots.iter().map(|s| s.duration).collect();
+        let (shot_idx, local_t) = lookup_shot_at(&durations, time_sec)
+            .ok_or_else(|| anyhow!("Scene contains no renderable shots"))?;
 
         let shot_dur = self.shots[shot_idx].duration;
-        let local_t = (time_sec - shot_start).clamp(0.0, shot_dur);
         let outgoing_trans = self.shots[shot_idx].transition;
         let outgoing_td = self.shots[shot_idx].transition_duration;
 

@@ -54,10 +54,16 @@ Use this skill when creating, modifying, validating, or rendering 3D scenes and 
      }
      ```
 
-3. **Preview Before Full Render**:
-   Always inspect a representative frame first with `--preview-frame <N>`:
+3. **Quick Start With Starter Templates & CLI Preview/GIF/MP4**:
+   Scaffold a self-contained starter scene without requiring external `.forma`/`.glb` files:
+   ```bash
+   rust-3d-video --list-templates
+   rust-3d-video --init anime-short --out scene.json
+   ```
+   Always inspect a representative frame first with `--preview-frame <N>`, or export a shareable GIF with `--gif`:
    ```bash
    cargo run --release -- --scene scenes/my_scene.json --preview-frame 30 --out preview.png
+   cargo run --release -- --scene scenes/my_scene.json --gif --gif-width 480 --gif-fps 15 --out demo.gif
    ```
 
 4. **Render Final MP4**:
@@ -96,4 +102,4 @@ Use this skill when creating, modifying, validating, or rendering 3D scenes and 
 
 - Right-handed, Y-up, -Z forward coordinate system.
 - `.sculta` / `.forma` assets are compiled externally via `eval --strict --scene --out <cache>.glb` and cached under `target/forma_cache/`.
-- Never commit `/target/`, `*.mp4`, `*.wav`, or `*.png` (except `docs/preview_final.png`, `docs/preview_cutaway.png`, `docs/preview_anime.png`, `docs/preview_25d.png`, `docs/preview_action.png`, `docs/preview_short.png`, `docs/preview_particles.png`, and `assets/sprites/*.png`).
+- Never commit `/target/`, `*.mp4`, `*.wav`, or `*.png` (except `docs/preview_final.png`, `docs/preview_cutaway.png`, `docs/preview_anime.png`, `docs/preview_25d.png`, `docs/preview_action.png`, `docs/preview_short.png`, `docs/preview_particles.png`, `docs/*.gif`, and `assets/sprites/*.png`).

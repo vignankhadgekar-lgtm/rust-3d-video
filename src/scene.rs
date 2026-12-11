@@ -1156,6 +1156,39 @@ impl SceneConfig {
         })
     }
 
+    /// Resolves GIF render settings with optional width/height proportional scaling and capped default fps.
+    pub fn resolve_gif_settings(
+        &self,
+        width_override: Option<u32>,
+        height_override: Option<u32>,
+        fps_override: Option<u32>,
+        duration_override: Option<f32>,
+    ) -> Result<RenderSettings> {
+        let base = self.resolve_settings(None, None, None, duration_override)?;
+        let target_fps = fps_override
+            .unwrap_or_else(|| base.fps.min(15).max(1))
+            .max(1);
+        let (target_w, target_h) = match (width_override, height_override) {
+            (Some(w), Some(h)) => (Some(w.max(2)), Some(h.max(2))),
+            (Some(w), None) => {
+                let scaled_h = ((base.height as f32
+                    * (w as f32 / base.width.max(1) as f32))
+                    .round() as u32)
+                    .max(2);
+                (Some(w.max(2)), Some(scaled_h))
+            }
+            (None, Some(h)) => {
+                let scaled_w = ((base.width as f32
+                    * (h as f32 / base.height.max(1) as f32))
+                    .round() as u32)
+                    .max(2);
+                (Some(scaled_w), Some(h.max(2)))
+            }
+            (None, None) => (None, None),
+        };
+        self.resolve_settings(target_w, target_h, Some(target_fps), duration_override)
+    }
+
     pub fn resolved_toon(&self) -> ToonConfig {
         let mut cfg = self.toon.clone().unwrap_or_default();
         cfg.bands = cfg.bands.clamp(2, 4);
@@ -1556,5 +1589,138 @@ impl SceneConfig {
             texture_paths,
             audio_path: self.audio.clone(),
         })
+    }
+}
+
+/// Resolves `(shot_index, local_time_sec)` for a sequence of shot durations at `time_sec`.
+pub fn lookup_shot_at(durations: &[f32], time_sec: f32) -> Option<(usize, f32)> {
+    if durations.is_empty() {
+        return None;
+    }
+    let mut shot_idx = durations.len() - 1;
+    let mut shot_start = 0.0f32;
+    for (idx, &dur) in durations.iter().enumerate() {
+        let end = shot_start + dur;
+        if time_sec < end || idx + 1 == durations.len() {
+            shot_idx = idx;
+            break;
+        }
+        shot_start = end;
+    }
+    let local_t = (time_sec - shot_start).clamp(0.0, durations[shot_idx]);
+    Some((shot_idx, local_t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn easing_curves_endpoints_and_characteristics() {
+        for curve in [
+            EasingCurve::Linear,
+            EasingCurve::EaseInOutCubic,
+            EasingCurve::EaseOutBack,
+            EasingCurve::EaseOutElastic,
+            EasingCurve::EaseOutBounce,
+        ] {
+            assert!((curve.apply(0.0) - 0.0).abs() < 1e-4, "{curve:?} at 0");
+            assert!((curve.apply(1.0) - 1.0).abs() < 1e-4, "{curve:?} at 1");
+        }
+        // ease_out_back overshoots above 1.0 before settling
+        assert!(EasingCurve::EaseOutBack.apply(0.65) > 1.0);
+        // ease_out_elastic overshoots above 1.0 then undershoots before settling at 1.0
+        assert!(EasingCurve::EaseOutElastic.apply(0.15) > 1.0);
+        assert!(EasingCurve::EaseOutElastic.apply(0.35) < 1.0);
+        // ease_out_bounce stays bounded in [0, 1] and hits bounce peaks cleanly
+        for step in 1..10 {
+            let v = EasingCurve::EaseOutBounce.apply(step as f32 / 10.0);
+            assert!((0.0..=1.0).contains(&v));
+        }
+        // step stays 0 until t == 1.0
+        assert_eq!(EasingCurve::Step.apply(0.0), 0.0);
+        assert_eq!(EasingCurve::Step.apply(0.99), 0.0);
+        assert_eq!(EasingCurve::Step.apply(1.0), 1.0);
+    }
+
+    #[test]
+    fn step_fps_quantization() {
+        assert!((quantize_step_time(0.27, None) - 0.27).abs() < 1e-6);
+        let q0 = quantize_step_time(0.05, Some(12.0));
+        let q1 = quantize_step_time(0.09, Some(12.0));
+        assert!((q0 - 0.0).abs() < 1e-6);
+        assert!((q1 - (1.0 / 12.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn multishot_duration_and_lookup() {
+        let json = r#"{
+            "preset": "9:16",
+            "fps": 30,
+            "shots": [
+                { "duration": 2.0, "transition": "wipe_left", "environment": "cartoon_pastel" },
+                { "duration": 1.5, "transition": "flash_white", "environment": "anime_sunset" },
+                { "duration": 2.5, "transition": "cut", "environment": "bright_studio" }
+            ]
+        }"#;
+        let scene: SceneConfig = serde_json::from_str(json).expect("valid multi-shot json");
+        let settings = scene.resolve_settings(None, None, None, None).unwrap();
+        assert_eq!(settings.width, 1080);
+        assert_eq!(settings.height, 1920);
+        assert!((settings.duration - 6.0).abs() < 1e-5);
+        assert_eq!(settings.total_frames, 180);
+
+        let durations: Vec<f32> = scene.shots.iter().map(|s| s.duration).collect();
+        let (idx0, t0) = lookup_shot_at(&durations, 0.5).unwrap();
+        assert_eq!(idx0, 0);
+        assert!((t0 - 0.5).abs() < 1e-5);
+
+        let (idx1, t1) = lookup_shot_at(&durations, 2.25).unwrap();
+        assert_eq!(idx1, 1);
+        assert!((t1 - 0.25).abs() < 1e-5);
+
+        let (idx2, t2) = lookup_shot_at(&durations, 5.9).unwrap();
+        assert_eq!(idx2, 2);
+        assert!((t2 - 2.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn scene_json_parsing_particles_and_spritesheet() {
+        let json = r#"{
+            "shading": "toon",
+            "environment": "anime_sunset",
+            "particles": [
+                { "preset": "sakura", "count": 25, "speed": 0.9, "seed": 7 }
+            ],
+            "objects": [
+                {
+                    "kind": "cube",
+                    "scale": [1.2, 0.8, 1.0],
+                    "keyframes": [
+                        { "time": 0.0, "position": [0.0, 0.0, 0.0], "easing": "ease_out_back" }
+                    ]
+                }
+            ]
+        }"#;
+        let scene: SceneConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(scene.shading, ShadingMode::Toon);
+        assert_eq!(scene.environment, EnvironmentPreset::AnimeSunset);
+        assert_eq!(scene.particles.len(), 1);
+        assert_eq!(scene.particles[0].preset, ParticlePreset::Sakura);
+        assert_eq!(scene.particles[0].count, 25);
+
+        let ss = SpriteSheetConfig {
+            cols: 4,
+            rows: 2,
+            fps: 8.0,
+            loop_anim: true,
+            start_frame: None,
+            end_frame: None,
+        };
+        let uv = ss.sample_uv_rect(0.625, None); // frame 5 -> row 1, col 1
+        assert!((uv[0] - 0.25).abs() < 1e-5);
+        assert!((uv[1] - 0.5).abs() < 1e-5);
+        assert!((uv[2] - 0.25).abs() < 1e-5);
+        assert!((uv[3] - 0.5).abs() < 1e-5);
     }
 }
