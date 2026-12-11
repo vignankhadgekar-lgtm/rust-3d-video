@@ -98,6 +98,27 @@ pub fn unit_cube() -> MeshData {
     MeshData::from_geometry(vertices, indices)
 }
 
+/// Generates a 1x1 unit quad on `z = 0` (`[-0.5, 0.5]` in X and Y) facing `+Z` for 2D sprites.
+pub fn unit_sprite_quad() -> MeshData {
+    let h = 0.5;
+    let normal = [0.0, 0.0, 1.0];
+    let color = [1.0, 1.0, 1.0];
+
+    let vertices = vec![
+        Vertex { position: [-h, -h, 0.0], normal, color, uv: [0.0, 1.0] },
+        Vertex { position: [h, -h, 0.0], normal, color, uv: [1.0, 1.0] },
+        Vertex { position: [h, h, 0.0], normal, color, uv: [1.0, 0.0] },
+        Vertex { position: [-h, h, 0.0], normal, color, uv: [0.0, 0.0] },
+    ];
+    let indices = vec![0, 1, 2, 0, 2, 3];
+
+    let mut mesh = MeshData::from_geometry(vertices, indices);
+    mesh.default_base_color = [1.0, 1.0, 1.0];
+    mesh.default_metallic = 0.0;
+    mesh.default_roughness = 0.85;
+    mesh
+}
+
 /// Generates a 1x1 unit plane on `y = 0` (`[-0.5, 0.5]` in X and Z) facing `+Y`.
 pub fn unit_plane() -> MeshData {
     let h = 0.5;

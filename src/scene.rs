@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
-use glam::{EulerRot, Mat4, Vec3};
+use glam::{EulerRot, Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -22,6 +22,20 @@ pub enum ShadingMode {
     #[default]
     Pbr,
     Toon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraProjection {
+    #[default]
+    Perspective,
+    Orthographic,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CameraSettings {
+    pub projection: Option<CameraProjection>,
+    pub ortho_height: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -95,6 +109,10 @@ pub struct SceneConfig {
     pub environment: EnvironmentPreset,
     #[serde(default)]
     pub shading: ShadingMode,
+    #[serde(default)]
+    pub projection: CameraProjection,
+    pub ortho_height: Option<f32>,
+    pub camera: Option<CameraSettings>,
     pub toon: Option<ToonConfig>,
     pub outline: Option<OutlineConfig>,
     pub width: Option<u32>,
@@ -121,6 +139,7 @@ pub enum ObjectKind {
     Plane,
     Sphere,
     Cylinder,
+    Sprite,
     Glb,
     Forma,
     Sculta,
@@ -133,6 +152,7 @@ impl ObjectKind {
             Self::Plane => "plane",
             Self::Sphere => "sphere",
             Self::Cylinder => "cylinder",
+            Self::Sprite => "sprite",
             Self::Glb => "glb",
             Self::Forma => "forma",
             Self::Sculta => "sculta",
@@ -156,6 +176,7 @@ pub struct SceneValidationSummary {
     pub scene_path: String,
     pub environment: EnvironmentPreset,
     pub shading: ShadingMode,
+    pub projection: CameraProjection,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -193,6 +214,11 @@ pub struct SceneObject {
     pub kind: ObjectKind,
     pub path: Option<String>,
     pub texture: Option<String>,
+    pub size: Option<[f32; 2]>,
+    #[serde(default)]
+    pub billboard: bool,
+    #[serde(default = "default_sprite_unlit")]
+    pub unlit: bool,
     #[serde(default = "default_auto_center")]
     pub auto_center: bool,
     #[serde(default = "default_cutaway_enabled")]
@@ -220,6 +246,11 @@ pub struct CameraKeyframe {
     pub target: [f32; 3],
     #[serde(default = "default_fov_deg")]
     pub fov_deg: f32,
+    pub ortho_height: Option<f32>,
+}
+
+fn default_sprite_unlit() -> bool {
+    true
 }
 
 fn default_auto_center() -> bool {
@@ -356,13 +387,74 @@ impl SceneObject {
             let z = z_flat * inc.cos();
             pos = Vec3::from(orb.center) + Vec3::new(x, y, z);
         }
+        let sprite_size = if self.kind == ObjectKind::Sprite {
+            self.size.unwrap_or([1.0, 1.0])
+        } else {
+            [1.0, 1.0]
+        };
+        let final_scale = Vec3::new(
+            scale_vec.x * sprite_size[0],
+            scale_vec.y * sprite_size[1],
+            scale_vec.z,
+        );
         let translation = Mat4::from_translation(pos);
         let rx = rot_deg.x.to_radians();
         let ry = (rot_deg.y + self.spin_deg_per_sec.unwrap_or(0.0) * time_sec).to_radians();
         let rz = rot_deg.z.to_radians();
         let rotation = Mat4::from_euler(EulerRot::YXZ, ry, rx, rz);
-        let scale = Mat4::from_scale(scale_vec);
+        let scale = Mat4::from_scale(final_scale);
         translation * rotation * scale
+    }
+
+    pub fn model_matrix_for_camera(
+        &self,
+        time_sec: f32,
+        cam_pos: Vec3,
+        cam_target: Vec3,
+        is_ortho: bool,
+    ) -> Mat4 {
+        if self.kind != ObjectKind::Sprite || !self.billboard {
+            return self.model_matrix(time_sec);
+        }
+        let (mut pos, rot_deg, scale_vec) = self.sample_keyframes(time_sec);
+        if let Some(orb) = &self.orbit {
+            let angle = (orb.phase_deg + orb.speed_deg_per_sec * time_sec).to_radians();
+            let inc = orb.inclination_deg.to_radians();
+            let x = orb.radius * angle.cos();
+            let z_flat = -orb.radius * angle.sin();
+            let y = z_flat * inc.sin();
+            let z = z_flat * inc.cos();
+            pos = Vec3::from(orb.center) + Vec3::new(x, y, z);
+        }
+
+        let forward = if is_ortho {
+            (cam_pos - cam_target).normalize_or(Vec3::Z)
+        } else {
+            (cam_pos - pos).normalize_or(Vec3::Z)
+        };
+        let up_hint = if forward.y.abs() > 0.999 {
+            Vec3::NEG_Z
+        } else {
+            Vec3::Y
+        };
+        let right = up_hint.cross(forward).normalize_or(Vec3::X);
+        let up = forward.cross(right).normalize_or(Vec3::Y);
+        let bb_rot = Mat4::from_cols(
+            right.extend(0.0),
+            up.extend(0.0),
+            forward.extend(0.0),
+            Vec4::W,
+        );
+        let rz = (rot_deg.z + self.spin_deg_per_sec.unwrap_or(0.0) * time_sec).to_radians();
+        let roll = Mat4::from_rotation_z(rz);
+
+        let sprite_size = self.size.unwrap_or([1.0, 1.0]);
+        let final_scale = Vec3::new(
+            scale_vec.x * sprite_size[0],
+            scale_vec.y * sprite_size[1],
+            scale_vec.z,
+        );
+        Mat4::from_translation(pos) * bb_rot * roll * Mat4::from_scale(final_scale)
     }
 }
 
@@ -423,6 +515,9 @@ impl SceneConfig {
             preset: None,
             environment: EnvironmentPreset::DarkStudio,
             shading: ShadingMode::Pbr,
+            projection: CameraProjection::Perspective,
+            ortho_height: None,
+            camera: None,
             toon: None,
             outline: None,
             width: None,
@@ -440,6 +535,9 @@ impl SceneConfig {
                 kind: ObjectKind::Cube,
                 path: None,
                 texture: None,
+                size: None,
+                billboard: false,
+                unlit: true,
                 auto_center: true,
                 cutaway: true,
                 position: [0.0, 0.0, 0.0],
@@ -458,23 +556,50 @@ impl SceneConfig {
                 position: [2.0, 1.5, 2.5],
                 target: [0.0, 0.0, 0.0],
                 fov_deg: 45.0,
+                ortho_height: None,
             }],
         }
     }
 
-    /// Evaluates the interpolated camera `(position, target, fov_deg)` at `time_sec`.
-    pub fn sample_camera(&self, time_sec: f32) -> (Vec3, Vec3, f32) {
+    pub fn resolved_projection(&self) -> CameraProjection {
+        self.camera
+            .as_ref()
+            .and_then(|c| c.projection)
+            .unwrap_or(self.projection)
+    }
+
+    pub fn resolved_base_ortho_height(&self) -> f32 {
+        self.camera
+            .as_ref()
+            .and_then(|c| c.ortho_height)
+            .or(self.ortho_height)
+            .unwrap_or(6.0)
+    }
+
+    /// Evaluates the interpolated camera `(position, target, fov_deg, ortho_height)` at `time_sec`.
+    pub fn sample_camera(&self, time_sec: f32) -> (Vec3, Vec3, f32, f32) {
+        let base_ortho = self.resolved_base_ortho_height();
         let keys = &self.camera_keyframes;
         if keys.is_empty() {
-            return (Vec3::new(2.0, 1.5, 2.5), Vec3::ZERO, 45.0);
+            return (Vec3::new(2.0, 1.5, 2.5), Vec3::ZERO, 45.0, base_ortho);
         }
         if keys.len() == 1 || time_sec <= keys[0].time {
             let k = &keys[0];
-            return (Vec3::from(k.position), Vec3::from(k.target), k.fov_deg);
+            return (
+                Vec3::from(k.position),
+                Vec3::from(k.target),
+                k.fov_deg,
+                k.ortho_height.unwrap_or(base_ortho),
+            );
         }
         let last = &keys[keys.len() - 1];
         if time_sec >= last.time {
-            return (Vec3::from(last.position), Vec3::from(last.target), last.fov_deg);
+            return (
+                Vec3::from(last.position),
+                Vec3::from(last.target),
+                last.fov_deg,
+                last.ortho_height.unwrap_or(base_ortho),
+            );
         }
 
         for pair in keys.windows(2) {
@@ -488,11 +613,19 @@ impl SceneConfig {
                 let pos = Vec3::from(k0.position).lerp(Vec3::from(k1.position), e);
                 let target = Vec3::from(k0.target).lerp(Vec3::from(k1.target), e);
                 let fov = k0.fov_deg + (k1.fov_deg - k0.fov_deg) * e;
-                return (pos, target, fov);
+                let oh0 = k0.ortho_height.unwrap_or(base_ortho);
+                let oh1 = k1.ortho_height.unwrap_or(base_ortho);
+                let ortho_h = oh0 + (oh1 - oh0) * e;
+                return (pos, target, fov, ortho_h);
             }
         }
 
-        (Vec3::from(last.position), Vec3::from(last.target), last.fov_deg)
+        (
+            Vec3::from(last.position),
+            Vec3::from(last.target),
+            last.fov_deg,
+            last.ortho_height.unwrap_or(base_ortho),
+        )
     }
 
     pub fn resolve_settings(
@@ -571,6 +704,20 @@ impl SceneConfig {
         let mut model_paths = Vec::new();
         let mut texture_paths = Vec::new();
 
+        let base_ortho = self.resolved_base_ortho_height();
+        if !base_ortho.is_finite() || base_ortho <= 0.0 {
+            return Err(anyhow!("ortho_height must be a positive finite number"));
+        }
+        for (kf_idx, kf) in self.camera_keyframes.iter().enumerate() {
+            if let Some(oh) = kf.ortho_height {
+                if !oh.is_finite() || oh <= 0.0 {
+                    return Err(anyhow!(
+                        "camera_keyframes[{kf_idx}].ortho_height must be a positive finite number"
+                    ));
+                }
+            }
+        }
+
         if let Some(toon) = &self.toon {
             if !toon.rim_strength.is_finite() || toon.rim_strength < 0.0 {
                 return Err(anyhow!("toon.rim_strength must be a non-negative finite number"));
@@ -616,6 +763,19 @@ impl SceneConfig {
                 model_paths.push(path_str.to_string());
             }
 
+            if obj.kind == ObjectKind::Sprite {
+                if obj.texture.is_none() {
+                    return Err(anyhow!("Object {obj_idx} has kind 'sprite' but no 'texture'"));
+                }
+                if let Some([w, h]) = obj.size {
+                    if !w.is_finite() || w <= 0.0 || !h.is_finite() || h <= 0.0 {
+                        return Err(anyhow!(
+                            "Object {obj_idx} ('sprite') 'size' dimensions must be positive finite numbers"
+                        ));
+                    }
+                }
+            }
+
             if let Some(tex_path_str) = &obj.texture {
                 let tex_path = Path::new(tex_path_str);
                 if !tex_path.exists() {
@@ -640,6 +800,7 @@ impl SceneConfig {
             scene_path: scene_path.display().to_string(),
             environment: self.environment,
             shading: self.shading,
+            projection: self.resolved_projection(),
             width: settings.width,
             height: settings.height,
             fps: settings.fps,

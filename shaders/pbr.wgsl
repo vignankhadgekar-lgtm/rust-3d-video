@@ -10,6 +10,7 @@ struct FrameUniforms {
     toon_params: vec4<f32>,
     toon_shadow: vec4<f32>,
     outline_params: vec4<f32>,
+    proj_params: vec4<f32>,
 }
 
 struct ObjectUniforms {
@@ -113,7 +114,18 @@ fn fs_sky(in: SkyVertexOutput) -> @location(0) vec4<f32> {
     let far_h = frame.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
     let near_p = near_h.xyz / near_h.w;
     let far_p = far_h.xyz / far_h.w;
-    let ray_dir = normalize(far_p - near_p);
+    var ray_dir = normalize(far_p - near_p);
+    if frame.proj_params.x >= 0.5 {
+        let cam_forward = ray_dir;
+        let up_hint = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), abs(cam_forward.y) > 0.999);
+        let cam_right = normalize(cross(cam_forward, up_hint));
+        let cam_up = normalize(cross(cam_right, cam_forward));
+        ray_dir = normalize(
+            cam_forward
+                + cam_right * (in.ndc.x * frame.proj_params.z * 0.42)
+                + cam_up * (in.ndc.y * 0.42),
+        );
+    }
 
     let env_mode = i32(round(frame.env_params.x));
     if env_mode == 1 {
@@ -209,7 +221,11 @@ fn vs_outline(in: VertexInput) -> OutlineVertexOutput {
     );
     let world_normal = normalize(normal_3x3 * in.normal);
     let cam_dist = length(frame.camera_pos.xyz - world_pos);
-    let dist_scale = clamp(0.45 + 0.16 * cam_dist, 0.5, 2.5);
+    let dist_scale = select(
+        clamp(0.45 + 0.16 * cam_dist, 0.5, 2.5),
+        clamp(frame.proj_params.y / 6.0, 0.4, 2.5),
+        frame.proj_params.x >= 0.5,
+    );
     let extruded_world = world_pos + world_normal * (frame.outline_params.w * dist_scale);
     out.world_pos = extruded_world;
     out.clip_position = frame.view_proj * vec4<f32>(extruded_world, 1.0);
@@ -332,19 +348,11 @@ fn sample_shadow_pcf(shadow_pos: vec4<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
     return select(1.0, shadow / 9.0, in_bounds);
 }
 
-@fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let tex_color = textureSample(base_color_tex, base_color_sampler, in.uv);
-
-    if is_cutaway_clipped(in.world_pos) {
-        discard;
-    }
-
+fn evaluate_lit_surface(in: VertexOutput, is_front: bool, albedo: vec3<f32>) -> vec3<f32> {
     let raw_n = normalize(in.world_normal);
     let n = select(-raw_n, raw_n, is_front);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
 
-    let albedo = object.base_color.rgb * in.color * tex_color.rgb;
     let metallic = clamp(object.material.x, 0.0, 1.0);
     let roughness = clamp(object.material.y, 0.04, 1.0);
 
@@ -505,7 +513,37 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     let dist = length(frame.camera_pos.xyz - in.world_pos);
     let fog_density = frame.fog_color.w;
     let fog_factor = clamp(1.0 - exp(-pow(dist * fog_density, 2.0)), 0.0, 1.0);
-    let final_color = mix(shaded_color, frame.fog_color.rgb, fog_factor);
+    return mix(shaded_color, frame.fog_color.rgb, fog_factor);
+}
 
+@fragment
+fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let tex_color = textureSample(base_color_tex, base_color_sampler, in.uv);
+
+    if is_cutaway_clipped(in.world_pos) {
+        discard;
+    }
+
+    let albedo = object.base_color.rgb * in.color * tex_color.rgb;
+    let final_color = evaluate_lit_surface(in, is_front, albedo);
     return vec4<f32>(final_color, 1.0);
+}
+
+@fragment
+fn fs_sprite(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let tex_color = textureSample(base_color_tex, base_color_sampler, in.uv);
+
+    if tex_color.a < 0.02 || is_cutaway_clipped(in.world_pos) {
+        discard;
+    }
+
+    let albedo = object.base_color.rgb * in.color * tex_color.rgb;
+    var final_color = vec3<f32>(0.0);
+    if object.material.w >= 0.5 {
+        // Unlit 2D cartoon art keeps exact hand-drawn colors
+        final_color = albedo + object.emissive.rgb;
+    } else {
+        final_color = evaluate_lit_surface(in, is_front, albedo);
+    }
+    return vec4<f32>(final_color, tex_color.a);
 }

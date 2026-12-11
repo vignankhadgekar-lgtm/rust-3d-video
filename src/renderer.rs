@@ -12,9 +12,13 @@ use crate::camera::Camera;
 use crate::encoder::VideoEncoder;
 use crate::forma::compile_forma_to_glb;
 use crate::gltf_loader::load_gltf;
-use crate::mesh::{unit_cube, unit_cylinder, unit_plane, unit_sphere, MeshData, TextureData, Vertex};
+use crate::mesh::{
+    unit_cube, unit_cylinder, unit_plane, unit_sphere, unit_sprite_quad, MeshData, TextureData,
+    Vertex,
+};
 use crate::scene::{
-    srgb_to_linear, EnvironmentPreset, ObjectKind, RenderSettings, SceneConfig, ShadingMode,
+    srgb_to_linear, CameraProjection, EnvironmentPreset, ObjectKind, RenderSettings, SceneConfig,
+    ShadingMode,
 };
 
 const SHADOW_MAP_SIZE: u32 = 2048;
@@ -33,6 +37,7 @@ struct FrameUniforms {
     toon_params: [f32; 4],
     toon_shadow: [f32; 4],
     outline_params: [f32; 4],
+    proj_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -69,6 +74,8 @@ struct RenderItem {
     roughness: f32,
     emissive: [f32; 3],
     cutaway_enabled: bool,
+    is_sprite: bool,
+    unlit: bool,
 }
 
 pub struct Renderer {
@@ -78,6 +85,7 @@ pub struct Renderer {
     sky_pipeline: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
+    sprite_pipeline: wgpu::RenderPipeline,
     bloom_extract_pipeline: wgpu::RenderPipeline,
     blur_h_pipeline: wgpu::RenderPipeline,
     blur_v_pipeline: wgpu::RenderPipeline,
@@ -297,7 +305,9 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/pbr.wgsl").into()),
         });
 
-        let camera = Camera::new(width, height);
+        let mut camera = Camera::new(width, height);
+        camera.projection = scene.resolved_projection();
+        camera.ortho_height = scene.resolved_base_ortho_height();
         let env_mode = match scene.environment {
             EnvironmentPreset::DarkStudio => 0.0,
             EnvironmentPreset::BrightStudio => 1.0,
@@ -374,6 +384,16 @@ impl Renderer {
             toon_params,
             toon_shadow,
             outline_params,
+            proj_params: [
+                if camera.projection == CameraProjection::Orthographic {
+                    1.0
+                } else {
+                    0.0
+                },
+                camera.ortho_height,
+                camera.aspect,
+                0.0,
+            ],
         };
 
         let frame_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -737,6 +757,46 @@ impl Renderer {
             cache: None,
         });
 
+        let sprite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sprite-render-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Vertex::desc()],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sprite"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let mut render_items = Vec::new();
         for (obj_idx, obj) in scene.objects.iter().enumerate() {
             let obj_override_tex_view = match &obj.texture {
@@ -757,6 +817,7 @@ impl Renderer {
                 ObjectKind::Plane => vec![unit_plane()],
                 ObjectKind::Sphere => vec![unit_sphere(32, 48)],
                 ObjectKind::Cylinder => vec![unit_cylinder(48)],
+                ObjectKind::Sprite => vec![unit_sprite_quad()],
                 ObjectKind::Glb => {
                     let path_str = obj
                         .path
@@ -839,7 +900,8 @@ impl Renderer {
                     contents: bytemuck::cast_slice(&mesh.vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
-                let outline_vertex_buffer = if outline_enabled && outline_width > 0.0 {
+                let is_sprite = obj.kind == ObjectKind::Sprite;
+                let outline_vertex_buffer = if outline_enabled && outline_width > 0.0 && !is_sprite {
                     let outline_verts = compute_smooth_outline_vertices(&mesh.vertices);
                     Some(
                         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -874,7 +936,7 @@ impl Renderer {
                         } else {
                             0.0
                         },
-                        0.0,
+                        if is_sprite && obj.unlit { 1.0 } else { 0.0 },
                     ],
                     emissive: [emissive[0], emissive[1], emissive[2], 1.0],
                 };
@@ -915,6 +977,8 @@ impl Renderer {
                     roughness,
                     emissive,
                     cutaway_enabled: obj.cutaway,
+                    is_sprite,
+                    unlit: obj.unlit,
                 });
             }
         }
@@ -1175,6 +1239,7 @@ impl Renderer {
             sky_pipeline,
             pipeline,
             outline_pipeline,
+            sprite_pipeline,
             bloom_extract_pipeline,
             blur_h_pipeline,
             blur_v_pipeline,
@@ -1218,10 +1283,13 @@ impl Renderer {
 
     /// Renders a single frame at `time_sec` and returns tightly packed RGBA8 bytes (`width * height * 4`).
     pub fn render_frame(&mut self, time_sec: f32) -> Result<Vec<u8>> {
-        let (cam_pos, cam_target, fov_deg) = self.scene.sample_camera(time_sec);
+        let (cam_pos, cam_target, fov_deg, ortho_height) = self.scene.sample_camera(time_sec);
         self.camera.eye = cam_pos;
         self.camera.target = cam_target;
         self.camera.fov_y_radians = fov_deg.to_radians();
+        self.camera.ortho_height = ortho_height;
+        let is_ortho = self.camera.projection == CameraProjection::Orthographic;
+        let cam_forward = (cam_target - cam_pos).normalize_or(Vec3::NEG_Z);
 
         let view_proj = self.camera.view_proj();
         let inv_view_proj = view_proj.inverse();
@@ -1261,6 +1329,12 @@ impl Renderer {
             toon_params: self.toon_params,
             toon_shadow: self.toon_shadow,
             outline_params: self.outline_params,
+            proj_params: [
+                if is_ortho { 1.0 } else { 0.0 },
+                ortho_height,
+                self.camera.aspect,
+                0.0,
+            ],
         };
         self.queue.write_buffer(
             &self.frame_uniform_buffer,
@@ -1268,8 +1342,19 @@ impl Renderer {
             bytemuck::bytes_of(&frame_uniforms),
         );
 
-        for item in &self.render_items {
-            let model = self.scene.objects[item.object_index].model_matrix(time_sec);
+        let mut sprite_draw_order: Vec<(usize, f32)> = Vec::new();
+        for (idx, item) in self.render_items.iter().enumerate() {
+            let model = self.scene.objects[item.object_index].model_matrix_for_camera(
+                time_sec,
+                cam_pos,
+                cam_target,
+                is_ortho,
+            );
+            if item.is_sprite {
+                let world_center = model.w_axis.truncate();
+                let view_depth = (world_center - cam_pos).dot(cam_forward);
+                sprite_draw_order.push((idx, view_depth));
+            }
             let normal_mat = model.inverse().transpose();
             let obj_uniforms = ObjectUniforms {
                 model: model.to_cols_array_2d(),
@@ -1288,13 +1373,18 @@ impl Renderer {
                     } else {
                         0.0
                     },
-                    0.0,
+                    if item.is_sprite && item.unlit {
+                        1.0
+                    } else {
+                        0.0
+                    },
                 ],
                 emissive: [item.emissive[0], item.emissive[1], item.emissive[2], 1.0],
             };
             self.queue
                 .write_buffer(&item.uniform_buffer, 0, bytemuck::bytes_of(&obj_uniforms));
         }
+        sprite_draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         let mut encoder = self
             .device
@@ -1321,6 +1411,9 @@ impl Renderer {
             shadow_pass.set_pipeline(&self.shadow_pipeline);
             shadow_pass.set_bind_group(0, &self.frame_bind_group, &[]);
             for item in &self.render_items {
+                if item.is_sprite {
+                    continue;
+                }
                 shadow_pass.set_bind_group(1, &item.bind_group, &[]);
                 shadow_pass.set_vertex_buffer(0, item.vertex_buffer.slice(..));
                 shadow_pass.set_index_buffer(item.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -1366,6 +1459,9 @@ impl Renderer {
             render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
             render_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
             for item in &self.render_items {
+                if item.is_sprite {
+                    continue;
+                }
                 render_pass.set_bind_group(1, &item.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, item.vertex_buffer.slice(..));
                 render_pass.set_index_buffer(item.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -1376,6 +1472,9 @@ impl Renderer {
                 render_pass.set_pipeline(&self.outline_pipeline);
                 render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 for item in &self.render_items {
+                    if item.is_sprite {
+                        continue;
+                    }
                     if let Some(outline_vb) = &item.outline_vertex_buffer {
                         render_pass.set_bind_group(1, &item.bind_group, &[]);
                         render_pass.set_vertex_buffer(0, outline_vb.slice(..));
@@ -1385,6 +1484,22 @@ impl Renderer {
                         );
                         render_pass.draw_indexed(0..item.num_indices, 0, 0..1);
                     }
+                }
+            }
+
+            if !sprite_draw_order.is_empty() {
+                render_pass.set_pipeline(&self.sprite_pipeline);
+                render_pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                render_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+                for (item_idx, _) in sprite_draw_order {
+                    let item = &self.render_items[item_idx];
+                    render_pass.set_bind_group(1, &item.bind_group, &[]);
+                    render_pass.set_vertex_buffer(0, item.vertex_buffer.slice(..));
+                    render_pass.set_index_buffer(
+                        item.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    render_pass.draw_indexed(0..item.num_indices, 0, 0..1);
                 }
             }
         }

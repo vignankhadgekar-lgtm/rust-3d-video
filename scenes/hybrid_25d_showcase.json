@@ -1,0 +1,159 @@
+{
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "duration": 4.0,
+  "environment": "cartoon_pastel",
+  "shading": "toon",
+  "projection": "orthographic",
+  "ortho_height": 5.6,
+  "toon": {
+    "bands": 3,
+    "shadow_tint": [0.24, 0.30, 0.52],
+    "rim_strength": 0.72,
+    "specular_threshold": 0.85,
+    "halftone": false
+  },
+  "outline": {
+    "enabled": true,
+    "width": 0.024,
+    "color": [0.06, 0.05, 0.09]
+  },
+  "bloom_threshold": 1.25,
+  "bloom_intensity": 0.32,
+  "vignette": 0.06,
+  "objects": [
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/cloud_puff.png",
+      "size": [3.5, 1.75],
+      "billboard": true,
+      "unlit": true,
+      "position": [-2.95, 2.35, -5.5]
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/cloud_puff.png",
+      "size": [3.3, 1.65],
+      "billboard": true,
+      "unlit": true,
+      "position": [2.85, 2.10, -4.4]
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/cloud_puff.png",
+      "size": [3.8, 1.9],
+      "billboard": true,
+      "unlit": true,
+      "position": [0.25, -1.55, -3.6]
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/spark_badge.png",
+      "size": [1.10, 1.10],
+      "billboard": true,
+      "unlit": true,
+      "position": [-1.35, 2.10, -1.6],
+      "spin_deg_per_sec": 28.0
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/cloud_puff.png",
+      "size": [2.5, 1.25],
+      "billboard": true,
+      "unlit": true,
+      "position": [-3.40, -0.75, -1.5]
+    },
+    {
+      "kind": "forma",
+      "path": "models/mecha_core.forma",
+      "auto_center": true,
+      "position": [0.0, 0.05, 0.0],
+      "rotation_deg": [6.0, -20.0, 0.0],
+      "scale": [1.05, 1.05, 1.05],
+      "spin_deg_per_sec": 26.0
+    },
+    {
+      "kind": "sphere",
+      "position": [1.55, 0.95, 0.0],
+      "scale": [0.18, 0.18, 0.18],
+      "color": [0.22, 0.90, 1.0],
+      "metallic": 0.1,
+      "roughness": 0.2,
+      "emissive": [0.30, 2.0, 3.4],
+      "orbit": {
+        "radius": 1.60,
+        "speed_deg_per_sec": 85.0,
+        "phase_deg": 25.0,
+        "inclination_deg": 18.0,
+        "center": [0.0, 0.95, 0.0]
+      }
+    },
+    {
+      "kind": "cube",
+      "position": [-1.55, 0.85, 0.0],
+      "scale": [0.22, 0.22, 0.22],
+      "color": [1.0, 0.45, 0.20],
+      "metallic": 0.15,
+      "roughness": 0.3,
+      "spin_deg_per_sec": 110.0,
+      "orbit": {
+        "radius": 1.62,
+        "speed_deg_per_sec": 85.0,
+        "phase_deg": 205.0,
+        "inclination_deg": -15.0,
+        "center": [0.0, 0.88, 0.0]
+      }
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/mascot_bot.png",
+      "size": [1.65, 1.65],
+      "billboard": true,
+      "unlit": true,
+      "position": [-2.10, 0.72, 1.5],
+      "keyframes": [
+        { "time": 0.0, "position": [-2.15, 0.60, 1.5] },
+        { "time": 2.0, "position": [-2.05, 0.86, 1.5] },
+        { "time": 4.0, "position": [-2.15, 0.60, 1.5] }
+      ]
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/spark_badge.png",
+      "size": [0.92, 0.92],
+      "billboard": true,
+      "unlit": true,
+      "position": [2.15, 1.45, 1.6],
+      "spin_deg_per_sec": -42.0
+    },
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/cloud_puff.png",
+      "size": [2.5, 1.25],
+      "billboard": true,
+      "unlit": true,
+      "position": [3.05, -0.95, 2.5]
+    }
+  ],
+  "camera_keyframes": [
+    {
+      "time": 0.0,
+      "position": [-1.85, 1.05, 10.0],
+      "target": [-0.30, 0.88, 0.0],
+      "ortho_height": 6.1
+    },
+    {
+      "time": 2.0,
+      "position": [0.35, 0.98, 10.0],
+      "target": [0.05, 0.88, 0.0],
+      "ortho_height": 5.4
+    },
+    {
+      "time": 4.0,
+      "position": [1.95, 1.05, 10.0],
+      "target": [0.35, 0.88, 0.0],
+      "ortho_height": 5.9
+    }
+  ]
+}

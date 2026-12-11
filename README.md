@@ -2,19 +2,22 @@
 
 A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos. Includes a zero-dependency stdio MCP server (`--mcp`) for AI agent integration.
 
-| Anime / Toon (`anime_sunset`) | Bright Studio Cutaway (`bright_studio`) | Dark Studio PBR (`dark_studio`) |
-| :---: | :---: | :---: |
-| ![Anime Toon Preview](docs/preview_anime.png) | ![Cutaway Studio Preview](docs/preview_cutaway.png) | ![Dark Studio PBR Preview](docs/preview_final.png) |
+| 2.5D Hybrid Parallax (`cartoon_pastel`) | Anime / Toon (`anime_sunset`) |
+| :---: | :---: |
+| ![2.5D Hybrid Preview](docs/preview_25d.png) | ![Anime Toon Preview](docs/preview_anime.png) |
+| **Bright Studio Cutaway (`bright_studio`)** | **Dark Studio PBR (`dark_studio`)** |
+| ![Cutaway Studio Preview](docs/preview_cutaway.png) | ![Dark Studio PBR Preview](docs/preview_final.png) |
 
 ## Features
 
 - **Headless `wgpu` Rendering**: Offscreen `Rgba8UnormSrgb` color + `Depth32Float` depth targets with automatic software adapter fallback when no hardware GPU is available.
+- **2D Orthographic Camera & Transparent 2D Sprites**: Optional `"projection": "orthographic"` with keyframeable `"ortho_height"` for 2D/2.5D parallax scenes, plus `"kind": "sprite"` RGBA PNG cutout cards (`size`, `billboard`, `unlit`) sorted back-to-front with alpha blending.
 - **PBR & Toon / Anime Cel-Shading**: WGSL physically based shading (`"shading": "pbr"`, default) or stylized cel-shading (`"shading": "toon"`) with stepped diffuse bands (`2..=4`), colored anime `shadow_tint`, sharp stepped `rim_strength`, crisp `specular_threshold`, optional comic-book `halftone` dots, and a cutaway-aware inverted-hull 3D ink `outline` pass.
 - **UV Image Textures & Post-Processing**: `TEXCOORD_0` UV mapping, glTF/GLB `base_color_texture` loading, per-object `"texture"` PNG overrides, and post-processing (`shaders/post.wgsl`) with configurable bloom, vignette, FXAA, and fog.
 - **Environment Skybox Presets**: Optional `"environment"` preset in `scene.json`: `"dark_studio"` (default), `"bright_studio"` (gradient studio backdrop with bright 3-point lighting), `"blueprint"` (technical dark-blue backdrop with subtle grid), `"anime_sunset"` (Makoto-Shinkai-inspired deep indigo to coral-orange and golden horizon glow with warm key and cool violet fill), and `"cartoon_pastel"` (vibrant sky-cyan to warm cream explainer sky with bright clean shadows).
 - **Animated Cutaway Clipping Planes**: Optional `"cutaway"` plane in `scene.json` with `normal`, static `offset` or cubic ease-in-out `offset_keyframes`, configurable highlight `rim_width` and `rim_color`, and matching shadow-pass clipping so light enters the cut-open interior.
 - **Declarative `scene.json` Timelines**:
-  - Built-in primitives (`cube`, `plane`, `sphere`, `cylinder`), `.glb` models, and `.sculta` / `.forma` procedural models (`"kind": "sculta"` or `"kind": "forma"`).
+  - Built-in primitives (`cube`, `plane`, `sphere`, `cylinder`, `sprite`), `.glb` models, and `.sculta` / `.forma` procedural models (`"kind": "sculta"` or `"kind": "forma"`).
   - Camera and object keyframes with cubic ease-in-out interpolation, continuous spin, and orbital motion.
   - Aspect presets (`"16:9"` for 1920x1080, `"9:16"` for 1080x1920) and optional audio track muxing.
 - **Sculta & Forma CLI Integration**: External CLI invocation (`eval --strict --scene --out <cache>.glb`) cached under `target/forma_cache/`. Auto-detects the binary in order: `SCULTA_BIN`, `FORMA_BIN`, `sculta` on `PATH`, `forma` on `PATH`, `~/.cargo/bin/sculta`, `~/.cargo/bin/forma`.
@@ -43,12 +46,42 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 
 ### Example Scenes
 
+- `scenes/hybrid_25d_showcase.json` — 2.5D orthographic parallax combining multiplane RGBA sprites (`assets/sprites/*.png`) with cel-shaded 3D `models/mecha_core.forma` in `"cartoon_pastel"`
 - `scenes/anime_showcase.json` — Anime / toon cel-shaded `models/mecha_core.forma` in `"anime_sunset"` with 3D ink outlines
 - `scenes/cutaway_studio.json` — Bright studio gradient + animated cutaway slicing through `models/turbine_hub.forma`
 - `scenes/final_showcase.json` — Cyber core showcase with bloom and keyframed camera
 - `scenes/solar_system.json` — Multi-planet orbital simulation
 - `scenes/forma_showcase.json` — Procedural `.forma` turbine hub showcase
 - `scenes/studio_demo.json` — Studio lighting demo
+
+### v0.5.0 `scene.json` Features (`projection: "orthographic"`, `kind: "sprite"`)
+
+```json
+{
+  "environment": "cartoon_pastel",
+  "shading": "toon",
+  "projection": "orthographic",
+  "ortho_height": 5.6,
+  "objects": [
+    {
+      "kind": "sprite",
+      "texture": "assets/sprites/mascot_bot.png",
+      "size": [1.75, 1.75],
+      "billboard": true,
+      "unlit": true,
+      "position": [-2.25, 0.65, 1.5]
+    }
+  ],
+  "camera_keyframes": [
+    { "time": 0.0, "position": [-1.85, 1.05, 10.0], "target": [-0.3, 0.88, 0.0], "ortho_height": 6.1 },
+    { "time": 2.0, "position": [0.35, 0.98, 10.0], "target": [0.05, 0.88, 0.0], "ortho_height": 5.4 }
+  ]
+}
+```
+
+- `projection`: `"perspective"` (default) or `"orthographic"` (also accepted inside `"camera": { "projection": ..., "ortho_height": ... }`).
+- `ortho_height`: Vertical world-unit span in orthographic mode (default `6.0`; horizontal span derives from aspect ratio). Can also be keyframed per entry in `camera_keyframes` for smooth 2D zoom-in/out.
+- `"kind": "sprite"`: Renders an RGBA PNG quad (`"texture"` required) with `"size": [width, height]` (default `[1.0, 1.0]`), `"billboard"` (`false` default; `true` faces the camera), and `"unlit"` (`true` default to preserve exact hand-drawn colors; `false` uses scene lighting). Sprites skip the 3D ink outline pass and are sorted back-to-front with alpha blending.
 
 ### v0.4.0 `scene.json` Features (`shading`, `toon`, `outline`, stylized skies)
 
