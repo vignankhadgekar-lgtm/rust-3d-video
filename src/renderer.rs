@@ -58,7 +58,9 @@ struct PostUniforms {
     bloom_threshold: f32,
     bloom_intensity: f32,
     vignette_strength: f32,
-    _pad: f32,
+    time_sec: f32,
+    speed_lines_color: [f32; 4],
+    speed_lines_params: [f32; 4],
 }
 
 struct RenderItem {
@@ -92,6 +94,8 @@ pub struct Renderer {
     tonemap_bloom_pipeline: wgpu::RenderPipeline,
     fxaa_pipeline: wgpu::RenderPipeline,
     frame_uniform_buffer: wgpu::Buffer,
+    post_uniform_buffer: wgpu::Buffer,
+    post_uniforms: PostUniforms,
     frame_bind_group: wgpu::BindGroup,
     shadow_bind_group: wgpu::BindGroup,
     shadow_texture_view: wgpu::TextureView,
@@ -1065,18 +1069,24 @@ impl Renderer {
             EnvironmentPreset::CartoonPastel => 0.06,
             EnvironmentPreset::DarkStudio | EnvironmentPreset::Blueprint => 0.25,
         };
+        let (sl_color_lin, sl_density) = match scene.vfx.as_ref().and_then(|v| v.speed_lines.as_ref()) {
+            Some(sl) => (srgb_to_linear(sl.color), sl.density.max(8.0)),
+            None => ([1.0, 0.91, 0.75], 48.0),
+        };
         let post_uniforms = PostUniforms {
             texel_size: [1.0 / width as f32, 1.0 / height as f32],
             bloom_texel_size: [1.0 / bloom_width as f32, 1.0 / bloom_height as f32],
             bloom_threshold: scene.bloom_threshold.unwrap_or(1.0),
             bloom_intensity: scene.bloom_intensity.unwrap_or(0.45),
             vignette_strength: scene.vignette.unwrap_or(default_vignette),
-            _pad: 0.0,
+            time_sec: 0.0,
+            speed_lines_color: [sl_color_lin[0], sl_color_lin[1], sl_color_lin[2], 0.0],
+            speed_lines_params: [sl_density, camera.aspect, 0.0, 0.0],
         };
         let post_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("post-uniform-buffer"),
             contents: bytemuck::bytes_of(&post_uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
         let filter_mode = if hdr_filterable {
@@ -1246,6 +1256,8 @@ impl Renderer {
             tonemap_bloom_pipeline,
             fxaa_pipeline,
             frame_uniform_buffer,
+            post_uniform_buffer,
+            post_uniforms,
             frame_bind_group,
             shadow_bind_group,
             shadow_texture_view,
@@ -1342,10 +1354,29 @@ impl Renderer {
             bytemuck::bytes_of(&frame_uniforms),
         );
 
+        let mut post_uniforms = self.post_uniforms;
+        post_uniforms.time_sec = time_sec;
+        if let Some(vfx) = &self.scene.vfx {
+            if let Some(sl) = &vfx.speed_lines {
+                post_uniforms.speed_lines_color[3] = sl.sample_intensity(time_sec);
+            } else {
+                post_uniforms.speed_lines_color[3] = 0.0;
+            }
+            let (imp_mode, imp_strength) = vfx.sample_impact(time_sec);
+            post_uniforms.speed_lines_params[2] = imp_mode;
+            post_uniforms.speed_lines_params[3] = imp_strength;
+        }
+        self.queue.write_buffer(
+            &self.post_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&post_uniforms),
+        );
+
         let mut sprite_draw_order: Vec<(usize, f32)> = Vec::new();
         for (idx, item) in self.render_items.iter().enumerate() {
             let model = self.scene.objects[item.object_index].model_matrix_for_camera(
                 time_sec,
+                self.scene.step_fps,
                 cam_pos,
                 cam_target,
                 is_ortho,

@@ -38,6 +38,117 @@ pub struct CameraSettings {
     pub ortho_height: Option<f32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EasingCurve {
+    Linear,
+    #[default]
+    EaseInOutCubic,
+    EaseOutBack,
+    EaseOutElastic,
+    EaseOutBounce,
+    Step,
+}
+
+impl EasingCurve {
+    pub fn apply(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => t,
+            Self::EaseInOutCubic => ease_in_out_cubic(t),
+            Self::EaseOutBack => {
+                let c1 = 1.70158;
+                let c3 = c1 + 1.0;
+                1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+            }
+            Self::EaseOutElastic => {
+                if t <= 0.0 {
+                    0.0
+                } else if t >= 1.0 {
+                    1.0
+                } else {
+                    let c4 = std::f32::consts::TAU / 3.0;
+                    2.0_f32.powf(-10.0 * t) * ((t * 10.0 - 0.75) * c4).sin() + 1.0
+                }
+            }
+            Self::EaseOutBounce => {
+                let n1 = 7.5625;
+                let d1 = 2.75;
+                if t < 1.0 / d1 {
+                    n1 * t * t
+                } else if t < 2.0 / d1 {
+                    let u = t - 1.5 / d1;
+                    n1 * u * u + 0.75
+                } else if t < 2.5 / d1 {
+                    let u = t - 2.25 / d1;
+                    n1 * u * u + 0.9375
+                } else {
+                    let u = t - 2.625 / d1;
+                    n1 * u * u + 0.984375
+                }
+            }
+            Self::Step => {
+                if t >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IntensityKeyframe {
+    pub time: f32,
+    pub intensity: f32,
+    pub easing: Option<EasingCurve>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpeedLinesConfig {
+    pub intensity: Option<f32>,
+    #[serde(default = "default_speed_lines_color")]
+    pub color: [f32; 3],
+    #[serde(default = "default_speed_lines_density")]
+    pub density: f32,
+    #[serde(default)]
+    pub intensity_keyframes: Vec<IntensityKeyframe>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactMode {
+    #[default]
+    Flash,
+    HighContrast,
+    Invert,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImpactFrameConfig {
+    pub time: f32,
+    pub duration: f32,
+    #[serde(default)]
+    pub mode: ImpactMode,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CameraShakeConfig {
+    pub time: f32,
+    pub duration: f32,
+    pub amplitude: f32,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VfxConfig {
+    pub speed_lines: Option<SpeedLinesConfig>,
+    #[serde(default)]
+    pub impact_frames: Vec<ImpactFrameConfig>,
+    #[serde(default)]
+    pub camera_shake: Vec<CameraShakeConfig>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ToonConfig {
     #[serde(default = "default_toon_bands")]
@@ -125,7 +236,9 @@ pub struct SceneConfig {
     pub vignette: Option<f32>,
     pub fog_density: Option<f32>,
     pub background_color: Option<[f32; 3]>,
+    pub step_fps: Option<f32>,
     pub cutaway: Option<CutawayConfig>,
+    pub vfx: Option<VfxConfig>,
     #[serde(default)]
     pub objects: Vec<SceneObject>,
     #[serde(default)]
@@ -195,6 +308,7 @@ pub struct ObjectKeyframe {
     pub position: Option<[f32; 3]>,
     pub rotation_deg: Option<[f32; 3]>,
     pub scale: Option<[f32; 3]>,
+    pub easing: Option<EasingCurve>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -234,6 +348,7 @@ pub struct SceneObject {
     pub roughness: Option<f32>,
     pub emissive: Option<[f32; 3]>,
     pub spin_deg_per_sec: Option<f32>,
+    pub step_fps: Option<f32>,
     pub orbit: Option<OrbitConfig>,
     #[serde(default)]
     pub keyframes: Vec<ObjectKeyframe>,
@@ -247,6 +362,7 @@ pub struct CameraKeyframe {
     #[serde(default = "default_fov_deg")]
     pub fov_deg: f32,
     pub ortho_height: Option<f32>,
+    pub easing: Option<EasingCurve>,
 }
 
 fn default_sprite_unlit() -> bool {
@@ -303,6 +419,21 @@ fn default_outline_width() -> f32 {
 
 fn default_outline_color() -> [f32; 3] {
     [0.06, 0.05, 0.09]
+}
+
+fn default_speed_lines_color() -> [f32; 3] {
+    [1.0, 0.96, 0.88]
+}
+
+fn default_speed_lines_density() -> f32 {
+    48.0
+}
+
+pub fn quantize_step_time(time_sec: f32, step_fps: Option<f32>) -> f32 {
+    match step_fps {
+        Some(fps) if fps.is_finite() && fps > 0.0 => (time_sec * fps).floor() / fps,
+        _ => time_sec,
+    }
 }
 
 fn ease_in_out_cubic(t: f32) -> f32 {
@@ -365,7 +496,7 @@ impl SceneObject {
             if time_sec >= k0.time && time_sec <= k1.time {
                 let span = (k1.time - k0.time).max(1e-6);
                 let u = ((time_sec - k0.time) / span).clamp(0.0, 1.0);
-                let e = ease_in_out_cubic(u);
+                let e = k1.easing.or(k0.easing).unwrap_or_default().apply(u);
 
                 let (p0, r0, s0) = key_vals(k0);
                 let (p1, r1, s1) = key_vals(k1);
@@ -376,10 +507,10 @@ impl SceneObject {
         key_vals(last)
     }
 
-    pub fn model_matrix(&self, time_sec: f32) -> Mat4 {
-        let (mut pos, rot_deg, scale_vec) = self.sample_keyframes(time_sec);
+    fn compute_model_matrix_at(&self, t: f32) -> Mat4 {
+        let (mut pos, rot_deg, scale_vec) = self.sample_keyframes(t);
         if let Some(orb) = &self.orbit {
-            let angle = (orb.phase_deg + orb.speed_deg_per_sec * time_sec).to_radians();
+            let angle = (orb.phase_deg + orb.speed_deg_per_sec * t).to_radians();
             let inc = orb.inclination_deg.to_radians();
             let x = orb.radius * angle.cos();
             let z_flat = -orb.radius * angle.sin();
@@ -399,7 +530,7 @@ impl SceneObject {
         );
         let translation = Mat4::from_translation(pos);
         let rx = rot_deg.x.to_radians();
-        let ry = (rot_deg.y + self.spin_deg_per_sec.unwrap_or(0.0) * time_sec).to_radians();
+        let ry = (rot_deg.y + self.spin_deg_per_sec.unwrap_or(0.0) * t).to_radians();
         let rz = rot_deg.z.to_radians();
         let rotation = Mat4::from_euler(EulerRot::YXZ, ry, rx, rz);
         let scale = Mat4::from_scale(final_scale);
@@ -409,16 +540,18 @@ impl SceneObject {
     pub fn model_matrix_for_camera(
         &self,
         time_sec: f32,
+        global_step_fps: Option<f32>,
         cam_pos: Vec3,
         cam_target: Vec3,
         is_ortho: bool,
     ) -> Mat4 {
+        let t = quantize_step_time(time_sec, self.step_fps.or(global_step_fps));
         if self.kind != ObjectKind::Sprite || !self.billboard {
-            return self.model_matrix(time_sec);
+            return self.compute_model_matrix_at(t);
         }
-        let (mut pos, rot_deg, scale_vec) = self.sample_keyframes(time_sec);
+        let (mut pos, rot_deg, scale_vec) = self.sample_keyframes(t);
         if let Some(orb) = &self.orbit {
-            let angle = (orb.phase_deg + orb.speed_deg_per_sec * time_sec).to_radians();
+            let angle = (orb.phase_deg + orb.speed_deg_per_sec * t).to_radians();
             let inc = orb.inclination_deg.to_radians();
             let x = orb.radius * angle.cos();
             let z_flat = -orb.radius * angle.sin();
@@ -445,7 +578,7 @@ impl SceneObject {
             forward.extend(0.0),
             Vec4::W,
         );
-        let rz = (rot_deg.z + self.spin_deg_per_sec.unwrap_or(0.0) * time_sec).to_radians();
+        let rz = (rot_deg.z + self.spin_deg_per_sec.unwrap_or(0.0) * t).to_radians();
         let roll = Mat4::from_rotation_z(rz);
 
         let sprite_size = self.size.unwrap_or([1.0, 1.0]);
@@ -455,6 +588,70 @@ impl SceneObject {
             scale_vec.z,
         );
         Mat4::from_translation(pos) * bb_rot * roll * Mat4::from_scale(final_scale)
+    }
+}
+
+impl SpeedLinesConfig {
+    pub fn sample_intensity(&self, time_sec: f32) -> f32 {
+        let keys = &self.intensity_keyframes;
+        if keys.is_empty() {
+            return self.intensity.unwrap_or(0.85).max(0.0);
+        }
+        if keys.len() == 1 || time_sec <= keys[0].time {
+            return keys[0].intensity.max(0.0);
+        }
+        let last = &keys[keys.len() - 1];
+        if time_sec >= last.time {
+            return last.intensity.max(0.0);
+        }
+        for pair in keys.windows(2) {
+            let k0 = &pair[0];
+            let k1 = &pair[1];
+            if time_sec >= k0.time && time_sec <= k1.time {
+                let span = (k1.time - k0.time).max(1e-6);
+                let u = ((time_sec - k0.time) / span).clamp(0.0, 1.0);
+                let e = k1.easing.or(k0.easing).unwrap_or_default().apply(u);
+                return (k0.intensity + (k1.intensity - k0.intensity) * e).max(0.0);
+            }
+        }
+        last.intensity.max(0.0)
+    }
+}
+
+impl VfxConfig {
+    /// Returns `(mode_id, strength)` where `mode_id`: `0 = none, 1 = flash, 2 = high_contrast, 3 = invert`.
+    pub fn sample_impact(&self, time_sec: f32) -> (f32, f32) {
+        for imp in &self.impact_frames {
+            if imp.duration > 0.0 && time_sec >= imp.time && time_sec < imp.time + imp.duration {
+                let mode_id = match imp.mode {
+                    ImpactMode::Flash => 1.0,
+                    ImpactMode::HighContrast => 2.0,
+                    ImpactMode::Invert => 3.0,
+                };
+                let u = ((time_sec - imp.time) / imp.duration).clamp(0.0, 1.0);
+                let strength = 1.0 - 0.15 * u;
+                return (mode_id, strength);
+            }
+        }
+        (0.0, 0.0)
+    }
+
+    /// Returns deterministic `(dx, dy)` screen-plane shake offset in world units at `time_sec`.
+    pub fn sample_shake_2d(&self, time_sec: f32) -> (f32, f32) {
+        let mut dx = 0.0f32;
+        let mut dy = 0.0f32;
+        for s in &self.camera_shake {
+            if s.duration > 0.0 && s.amplitude > 0.0 && time_sec >= s.time && time_sec < s.time + s.duration {
+                let u = ((time_sec - s.time) / s.duration).clamp(0.0, 1.0);
+                let decay = (1.0 - u).powi(2);
+                let t = time_sec - s.time;
+                let sx = (t * 97.3).sin() * 0.60 + (t * 173.1).sin() * 0.40;
+                let sy = (t * 113.7).cos() * 0.60 + (t * 199.9).cos() * 0.40;
+                dx += sx * s.amplitude * decay;
+                dy += sy * s.amplitude * decay;
+            }
+        }
+        (dx, dy)
     }
 }
 
@@ -506,6 +703,16 @@ impl SceneConfig {
                 .offset_keyframes
                 .sort_by(|a, b| a.time.total_cmp(&b.time));
         }
+        if let Some(vfx) = &mut scene.vfx {
+            if let Some(sl) = &mut vfx.speed_lines {
+                sl.intensity_keyframes
+                    .sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+            vfx.impact_frames
+                .sort_by(|a, b| a.time.total_cmp(&b.time));
+            vfx.camera_shake
+                .sort_by(|a, b| a.time.total_cmp(&b.time));
+        }
         Ok(scene)
     }
 
@@ -530,7 +737,9 @@ impl SceneConfig {
             vignette: None,
             fog_density: None,
             background_color: None,
+            step_fps: None,
             cutaway: None,
+            vfx: None,
             objects: vec![SceneObject {
                 kind: ObjectKind::Cube,
                 path: None,
@@ -548,6 +757,7 @@ impl SceneConfig {
                 roughness: Some(0.25),
                 emissive: None,
                 spin_deg_per_sec: Some(80.0),
+                step_fps: None,
                 orbit: None,
                 keyframes: Vec::new(),
             }],
@@ -557,6 +767,7 @@ impl SceneConfig {
                 target: [0.0, 0.0, 0.0],
                 fov_deg: 45.0,
                 ortho_height: None,
+                easing: None,
             }],
         }
     }
@@ -576,56 +787,77 @@ impl SceneConfig {
             .unwrap_or(6.0)
     }
 
-    /// Evaluates the interpolated camera `(position, target, fov_deg, ortho_height)` at `time_sec`.
+    /// Evaluates the interpolated camera `(position, target, fov_deg, ortho_height)` at `time_sec`,
+    /// including deterministic decaying `vfx.camera_shake` offsets when active.
     pub fn sample_camera(&self, time_sec: f32) -> (Vec3, Vec3, f32, f32) {
         let base_ortho = self.resolved_base_ortho_height();
         let keys = &self.camera_keyframes;
-        if keys.is_empty() {
-            return (Vec3::new(2.0, 1.5, 2.5), Vec3::ZERO, 45.0, base_ortho);
-        }
-        if keys.len() == 1 || time_sec <= keys[0].time {
+        let (mut pos, mut target, fov, ortho_h) = if keys.is_empty() {
+            (Vec3::new(2.0, 1.5, 2.5), Vec3::ZERO, 45.0, base_ortho)
+        } else if keys.len() == 1 || time_sec <= keys[0].time {
             let k = &keys[0];
-            return (
+            (
                 Vec3::from(k.position),
                 Vec3::from(k.target),
                 k.fov_deg,
                 k.ortho_height.unwrap_or(base_ortho),
-            );
-        }
-        let last = &keys[keys.len() - 1];
-        if time_sec >= last.time {
-            return (
-                Vec3::from(last.position),
-                Vec3::from(last.target),
-                last.fov_deg,
-                last.ortho_height.unwrap_or(base_ortho),
-            );
-        }
+            )
+        } else {
+            let last = &keys[keys.len() - 1];
+            if time_sec >= last.time {
+                (
+                    Vec3::from(last.position),
+                    Vec3::from(last.target),
+                    last.fov_deg,
+                    last.ortho_height.unwrap_or(base_ortho),
+                )
+            } else {
+                let mut sampled = (
+                    Vec3::from(last.position),
+                    Vec3::from(last.target),
+                    last.fov_deg,
+                    last.ortho_height.unwrap_or(base_ortho),
+                );
+                for pair in keys.windows(2) {
+                    let k0 = &pair[0];
+                    let k1 = &pair[1];
+                    if time_sec >= k0.time && time_sec <= k1.time {
+                        let span = (k1.time - k0.time).max(1e-6);
+                        let u = ((time_sec - k0.time) / span).clamp(0.0, 1.0);
+                        let e = k1.easing.or(k0.easing).unwrap_or_default().apply(u);
 
-        for pair in keys.windows(2) {
-            let k0 = &pair[0];
-            let k1 = &pair[1];
-            if time_sec >= k0.time && time_sec <= k1.time {
-                let span = (k1.time - k0.time).max(1e-6);
-                let u = ((time_sec - k0.time) / span).clamp(0.0, 1.0);
-                let e = ease_in_out_cubic(u);
+                        let p = Vec3::from(k0.position).lerp(Vec3::from(k1.position), e);
+                        let t = Vec3::from(k0.target).lerp(Vec3::from(k1.target), e);
+                        let f = k0.fov_deg + (k1.fov_deg - k0.fov_deg) * e;
+                        let oh0 = k0.ortho_height.unwrap_or(base_ortho);
+                        let oh1 = k1.ortho_height.unwrap_or(base_ortho);
+                        let oh = oh0 + (oh1 - oh0) * e;
+                        sampled = (p, t, f, oh);
+                        break;
+                    }
+                }
+                sampled
+            }
+        };
 
-                let pos = Vec3::from(k0.position).lerp(Vec3::from(k1.position), e);
-                let target = Vec3::from(k0.target).lerp(Vec3::from(k1.target), e);
-                let fov = k0.fov_deg + (k1.fov_deg - k0.fov_deg) * e;
-                let oh0 = k0.ortho_height.unwrap_or(base_ortho);
-                let oh1 = k1.ortho_height.unwrap_or(base_ortho);
-                let ortho_h = oh0 + (oh1 - oh0) * e;
-                return (pos, target, fov, ortho_h);
+        if let Some(vfx) = &self.vfx {
+            let (dx, dy) = vfx.sample_shake_2d(time_sec);
+            if dx != 0.0 || dy != 0.0 {
+                let forward = (target - pos).normalize_or(Vec3::NEG_Z);
+                let up_hint = if forward.y.abs() > 0.999 {
+                    Vec3::Z
+                } else {
+                    Vec3::Y
+                };
+                let right = forward.cross(up_hint).normalize_or(Vec3::X);
+                let up = right.cross(forward).normalize_or(Vec3::Y);
+                let offset = right * dx + up * dy;
+                pos += offset;
+                target += offset;
             }
         }
 
-        (
-            Vec3::from(last.position),
-            Vec3::from(last.target),
-            last.fov_deg,
-            last.ortho_height.unwrap_or(base_ortho),
-        )
+        (pos, target, fov, ortho_h)
     }
 
     pub fn resolve_settings(
@@ -718,6 +950,38 @@ impl SceneConfig {
             }
         }
 
+        if let Some(step) = self.step_fps {
+            if !step.is_finite() || step <= 0.0 {
+                return Err(anyhow!("step_fps must be a positive finite number"));
+            }
+        }
+
+        if let Some(vfx) = &self.vfx {
+            if let Some(sl) = &vfx.speed_lines {
+                if !sl.density.is_finite() || sl.density <= 0.0 {
+                    return Err(anyhow!("vfx.speed_lines.density must be a positive finite number"));
+                }
+                if let Some(intensity) = sl.intensity {
+                    if !intensity.is_finite() || intensity < 0.0 {
+                        return Err(anyhow!("vfx.speed_lines.intensity must be a non-negative finite number"));
+                    }
+                }
+            }
+            for (idx, imp) in vfx.impact_frames.iter().enumerate() {
+                if !imp.duration.is_finite() || imp.duration <= 0.0 {
+                    return Err(anyhow!("vfx.impact_frames[{idx}].duration must be a positive finite number"));
+                }
+            }
+            for (idx, sh) in vfx.camera_shake.iter().enumerate() {
+                if !sh.duration.is_finite() || sh.duration <= 0.0 {
+                    return Err(anyhow!("vfx.camera_shake[{idx}].duration must be a positive finite number"));
+                }
+                if !sh.amplitude.is_finite() || sh.amplitude < 0.0 {
+                    return Err(anyhow!("vfx.camera_shake[{idx}].amplitude must be a non-negative finite number"));
+                }
+            }
+        }
+
         if let Some(toon) = &self.toon {
             if !toon.rim_strength.is_finite() || toon.rim_strength < 0.0 {
                 return Err(anyhow!("toon.rim_strength must be a non-negative finite number"));
@@ -745,6 +1009,14 @@ impl SceneConfig {
         }
 
         for (obj_idx, obj) in self.objects.iter().enumerate() {
+            if let Some(step) = obj.step_fps {
+                if !step.is_finite() || step <= 0.0 {
+                    return Err(anyhow!(
+                        "Object {obj_idx} ('{}') step_fps must be a positive finite number",
+                        obj.kind.as_str()
+                    ));
+                }
+            }
             if matches!(obj.kind, ObjectKind::Glb | ObjectKind::Forma | ObjectKind::Sculta) {
                 let path_str = obj.path.as_deref().ok_or_else(|| {
                     anyhow!(

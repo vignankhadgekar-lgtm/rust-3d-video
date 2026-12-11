@@ -4,7 +4,9 @@ struct PostUniforms {
     bloom_threshold: f32,
     bloom_intensity: f32,
     vignette_strength: f32,
-    _pad: f32,
+    time_sec: f32,
+    speed_lines_color: vec4<f32>,
+    speed_lines_params: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -87,8 +89,52 @@ fn fs_tonemap_bloom(in: VertexOutput) -> @location(0) vec4<f32> {
     let centered = in.uv - vec2<f32>(0.5, 0.5);
     let dist_sq = dot(centered, centered);
     let vignette = clamp(1.0 - dist_sq * post.vignette_strength * 2.2, 0.0, 1.0);
+    var out_color = mapped * vignette;
 
-    return vec4<f32>(mapped * vignette, 1.0);
+    // Procedural radial anime speed lines around screen edges, keeping center clear
+    let speed_intensity = post.speed_lines_color.a;
+    if speed_intensity > 0.001 {
+        let aspect = max(post.speed_lines_params.y, 0.1);
+        let delta = centered * vec2<f32>(aspect, 1.0);
+        let radius = length(delta);
+        let angle = atan2(delta.y, delta.x);
+        let sectors = max(round(post.speed_lines_params.x), 8.0);
+        let sector_pos = (angle / 6.2831853 + 0.5) * sectors;
+        let raw_id = floor(sector_pos);
+        let sector_id = raw_id - floor(raw_id / sectors) * sectors;
+        let sector_f = fract(sector_pos);
+
+        let t_tick = floor(post.time_sec * 18.0);
+        let h1 = fract(sin(sector_id * 127.1 + t_tick * 31.7) * 43758.5453);
+        let h2 = fract(sin(sector_id * 269.5 + t_tick * 59.3) * 19341.231);
+
+        let line_center = 0.22 + 0.56 * h1;
+        let half_width = mix(0.08, 0.24, h2);
+        let radial_start = mix(0.28, 0.48, h2);
+        let radial_t = smoothstep(radial_start, radial_start + 0.22, radius);
+        let width_scale = mix(0.12, 1.0, radial_t);
+        let dist_to_line = abs(sector_f - line_center);
+        let streak = (1.0 - smoothstep(half_width * width_scale * 0.28, half_width * width_scale, dist_to_line)) * radial_t;
+        let active_mask = step(0.30, h1);
+        let line_alpha = clamp(streak * active_mask * speed_intensity, 0.0, 1.0);
+        out_color = mix(out_color, post.speed_lines_color.rgb, line_alpha);
+    }
+
+    // Impact frames (flash, high_contrast, invert)
+    let impact_mode = i32(round(post.speed_lines_params.z));
+    let impact_strength = clamp(post.speed_lines_params.w, 0.0, 1.0);
+    if impact_mode == 1 {
+        out_color = mix(out_color, vec3<f32>(1.0), 0.90 * impact_strength);
+    } else if impact_mode == 2 {
+        let luma = dot(out_color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let bw = vec3<f32>(smoothstep(0.28, 0.34, luma));
+        out_color = mix(out_color, bw, impact_strength);
+    } else if impact_mode == 3 {
+        let inv = clamp(vec3<f32>(1.0) - out_color, vec3<f32>(0.0), vec3<f32>(1.0));
+        out_color = mix(out_color, inv, impact_strength);
+    }
+
+    return vec4<f32>(out_color, 1.0);
 }
 
 fn perceptual_luma(c: vec3<f32>) -> f32 {

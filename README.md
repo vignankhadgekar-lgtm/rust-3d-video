@@ -2,15 +2,19 @@
 
 A lightweight, headless 3D video rendering engine in Rust powered by `wgpu` and WGSL. Renders offscreen frames without a windowing system and pipes raw RGBA pixels directly to `ffmpeg` to produce MP4 videos. Includes a zero-dependency stdio MCP server (`--mcp`) for AI agent integration.
 
-| 2.5D Hybrid Parallax (`cartoon_pastel`) | Anime / Toon (`anime_sunset`) |
+| Anime Action VFX (`step_fps` + `vfx`) | 2.5D Hybrid Parallax (`cartoon_pastel`) | Anime / Toon (`anime_sunset`) |
+| :---: | :---: | :---: |
+| ![Anime Action Preview](docs/preview_action.png) | ![2.5D Hybrid Preview](docs/preview_25d.png) | ![Anime Toon Preview](docs/preview_anime.png) |
+
+| Bright Studio Cutaway (`bright_studio`) | Dark Studio PBR (`dark_studio`) |
 | :---: | :---: |
-| ![2.5D Hybrid Preview](docs/preview_25d.png) | ![Anime Toon Preview](docs/preview_anime.png) |
-| **Bright Studio Cutaway (`bright_studio`)** | **Dark Studio PBR (`dark_studio`)** |
 | ![Cutaway Studio Preview](docs/preview_cutaway.png) | ![Dark Studio PBR Preview](docs/preview_final.png) |
 
 ## Features
 
 - **Headless `wgpu` Rendering**: Offscreen `Rgba8UnormSrgb` color + `Depth32Float` depth targets with automatic software adapter fallback when no hardware GPU is available.
+- **Cartoon Easing, Squash-and-Stretch & "Animate on Twos"**: Per-keyframe `"easing"` (`linear`, `ease_in_out_cubic`, `ease_out_back`, `ease_out_elastic`, `ease_out_bounce`, `step`), non-uniform 3-axis `scale: [sx, sy, sz]` on 3D meshes and 2D sprites, and optional `"step_fps"` (e.g. `12.0`) on objects or globally so objects animate on twos while the camera stays smooth at full fps.
+- **Anime Action VFX (`vfx`)**: Procedural radial `"speed_lines"` around screen edges (keeping the center clear), 1-3 frame `"impact_frames"` (`flash`, `high_contrast`, `invert`), and deterministic decaying `"camera_shake"`.
 - **2D Orthographic Camera & Transparent 2D Sprites**: Optional `"projection": "orthographic"` with keyframeable `"ortho_height"` for 2D/2.5D parallax scenes, plus `"kind": "sprite"` RGBA PNG cutout cards (`size`, `billboard`, `unlit`) sorted back-to-front with alpha blending.
 - **PBR & Toon / Anime Cel-Shading**: WGSL physically based shading (`"shading": "pbr"`, default) or stylized cel-shading (`"shading": "toon"`) with stepped diffuse bands (`2..=4`), colored anime `shadow_tint`, sharp stepped `rim_strength`, crisp `specular_threshold`, optional comic-book `halftone` dots, and a cutaway-aware inverted-hull 3D ink `outline` pass.
 - **UV Image Textures & Post-Processing**: `TEXCOORD_0` UV mapping, glTF/GLB `base_color_texture` loading, per-object `"texture"` PNG overrides, and post-processing (`shaders/post.wgsl`) with configurable bloom, vignette, FXAA, and fog.
@@ -46,6 +50,7 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 
 ### Example Scenes
 
+- `scenes/anime_action_showcase.json` — Anime action showcase with `"step_fps": 12.0`, squash-and-stretch (`ease_out_bounce` / `ease_out_back`), radial `speed_lines`, `impact_frames`, and `camera_shake`
 - `scenes/hybrid_25d_showcase.json` — 2.5D orthographic parallax combining multiplane RGBA sprites (`assets/sprites/*.png`) with cel-shaded 3D `models/mecha_core.forma` in `"cartoon_pastel"`
 - `scenes/anime_showcase.json` — Anime / toon cel-shaded `models/mecha_core.forma` in `"anime_sunset"` with 3D ink outlines
 - `scenes/cutaway_studio.json` — Bright studio gradient + animated cutaway slicing through `models/turbine_hub.forma`
@@ -53,6 +58,39 @@ cargo run --release -- --scene scenes/final_showcase.json --out final_showcase.m
 - `scenes/solar_system.json` — Multi-planet orbital simulation
 - `scenes/forma_showcase.json` — Procedural `.forma` turbine hub showcase
 - `scenes/studio_demo.json` — Studio lighting demo
+
+### v0.6.0 `scene.json` Features (`easing`, `step_fps`, `vfx`)
+
+```json
+{
+  "environment": "anime_sunset",
+  "shading": "toon",
+  "step_fps": 12.0,
+  "vfx": {
+    "speed_lines": {
+      "color": [1.0, 0.96, 0.86],
+      "density": 54.0,
+      "intensity_keyframes": [
+        { "time": 0.0, "intensity": 0.15, "easing": "linear" },
+        { "time": 1.6, "intensity": 0.95, "easing": "ease_out_back" }
+      ]
+    },
+    "impact_frames": [
+      { "time": 1.23, "duration": 0.07, "mode": "high_contrast" },
+      { "time": 1.30, "duration": 0.05, "mode": "flash" }
+    ],
+    "camera_shake": [
+      { "time": 1.23, "duration": 0.45, "amplitude": 0.16 }
+    ]
+  }
+}
+```
+
+- `easing` (on `keyframes` and `camera_keyframes`): `"ease_in_out_cubic"` (default), `"linear"`, `"ease_out_back"`, `"ease_out_elastic"`, `"ease_out_bounce"`, or `"step"`. Non-uniform 3-axis `scale: [sx, sy, sz]` enables squash-and-stretch on both 3D meshes and 2D sprites.
+- `step_fps`: Optional frame-rate quantization (e.g. `12.0` for "animate on twos") globally or per object; quantizes object transforms (`floor(t * step_fps) / step_fps`) while the camera runs smoothly at full `fps`.
+- `vfx.speed_lines`: Procedural animated radial action lines around screen edges (`intensity` or `intensity_keyframes`, `color`, `density`).
+- `vfx.impact_frames`: Timed hit-flash beats (`time`, `duration`, `mode`: `"flash"`, `"high_contrast"`, or `"invert"`).
+- `vfx.camera_shake`: Deterministic decaying screen-plane impact shake (`time`, `duration`, `amplitude`).
 
 ### v0.5.0 `scene.json` Features (`projection: "orthographic"`, `kind: "sprite"`)
 

@@ -16,7 +16,10 @@ Use this skill when creating, modifying, validating, or rendering 3D scenes and 
    - Run `cargo check` before full builds after code changes.
 
 2. **Author or Edit a Scene (`scenes/<name>.json`)**:
-   - Top-level fields: `preset` (`"16:9"` or `"9:16"`), `environment` (`"dark_studio"`, `"bright_studio"`, `"blueprint"`, `"anime_sunset"`, or `"cartoon_pastel"`), `shading` (`"pbr"` default or `"toon"`), `projection` (`"perspective"` default or `"orthographic"`), `ortho_height` (default `6.0`), `toon`, `outline`, `width`, `height`, `fps`, `duration`, `audio`, `bloom_threshold`, `bloom_intensity`, `vignette`, `fog_density`, `background_color`, `cutaway`, `objects`, `camera_keyframes`.
+   - Top-level fields: `preset` (`"16:9"` or `"9:16"`), `environment` (`"dark_studio"`, `"bright_studio"`, `"blueprint"`, `"anime_sunset"`, or `"cartoon_pastel"`), `shading` (`"pbr"` default or `"toon"`), `projection` (`"perspective"` default or `"orthographic"`), `ortho_height` (default `6.0`), `step_fps`, `toon`, `outline`, `vfx`, `width`, `height`, `fps`, `duration`, `audio`, `bloom_threshold`, `bloom_intensity`, `vignette`, `fog_density`, `background_color`, `cutaway`, `objects`, `camera_keyframes`.
+   - Cartoon easing & squash-and-stretch: `keyframes` and `camera_keyframes` accept `"easing"` (`"ease_in_out_cubic"` default, `"linear"`, `"ease_out_back"`, `"ease_out_elastic"`, `"ease_out_bounce"`, `"step"`) and non-uniform 3-axis `scale: [sx, sy, sz]`.
+   - "Animate on twos" (`step_fps`): optional `step_fps` (e.g. `12.0`) globally or per object quantizes object transforms to `floor(t * step_fps) / step_fps` while the camera stays smooth at full `fps`.
+   - Anime Action VFX (`vfx`): `speed_lines` (`intensity` or `intensity_keyframes`, `color`, `density`), `impact_frames` (`[{ "time", "duration", "mode": "flash" | "high_contrast" | "invert" }]`), and `camera_shake` (`[{ "time", "duration", "amplitude" }]`).
    - Orthographic camera (`"projection": "orthographic"`): uses `ortho_height` (default `6.0` world units; width computed from aspect ratio) and supports per-keyframe `ortho_height` in `camera_keyframes` for smooth 2D zoom-in/out.
    - Toon / Anime cel-shading (`"shading": "toon"`): optional `"toon"` object with `bands` (`2..=4`, default `3`), `shadow_tint` (default `[0.22, 0.24, 0.42]`), `rim_strength` (default `0.75`), `specular_threshold` (default `0.85`), and `halftone` (default `false`).
    - Ink outlines (`"outline"`): inverted-hull 3D outline pass with `enabled` (defaults to `true` for `"toon"`, `false` for `"pbr"`), `width` (default `0.025`), and `color` (default `[0.06, 0.05, 0.09]`).
@@ -89,4 +92,4 @@ Use this skill when creating, modifying, validating, or rendering 3D scenes and 
 
 - Right-handed, Y-up, -Z forward coordinate system.
 - `.sculta` / `.forma` assets are compiled externally via `eval --strict --scene --out <cache>.glb` and cached under `target/forma_cache/`.
-- Never commit `/target/`, `*.mp4`, `*.wav`, or `*.png` (except `docs/preview_final.png`, `docs/preview_cutaway.png`, `docs/preview_anime.png`, `docs/preview_25d.png`, and `assets/sprites/*.png`).
+- Never commit `/target/`, `*.mp4`, `*.wav`, or `*.png` (except `docs/preview_final.png`, `docs/preview_cutaway.png`, `docs/preview_anime.png`, `docs/preview_25d.png`, `docs/preview_action.png`, and `assets/sprites/*.png`).
